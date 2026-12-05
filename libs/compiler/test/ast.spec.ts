@@ -497,4 +497,60 @@ describe('integration with Compiler', () => {
 		const serialized = JSON.stringify(sourceUnit)
 		expect(serialized.includes('null')).toBe(false)
 	})
+
+	test('injectShadowAtEdges instruments single-statement do-while returns cleanly', () => {
+		const source = `
+			// SPDX-License-Identifier: MIT
+			pragma solidity ^0.8.30;
+			contract DoWhileExample {
+				uint256 public hits;
+				function run(uint256 x) external returns (uint256) {
+					do return x + 1; while (false);
+				}
+			}
+		`
+		const output = new Ast({ solcVersion: DEFAULT_SOLC_VERSION, instrumentedContract: 'DoWhileExample' })
+			.fromSource(source)
+			.injectShadowAtEdges('run(uint256)', {
+				before: 'hits += 1;',
+				after: 'hits += 2;',
+			})
+			.validate()
+			.compile()
+
+		expect(output.hasCompilerErrors()).toBe(false)
+		if (output.hasCompilerErrors()) {
+			throw new Error(`Unexpected compiler errors: ${JSON.stringify(output.errors)}`)
+		}
+		expect(output.artifact.contracts.DoWhileExample?.deployedBytecode?.hex).toMatch(/^0x[\da-f]+$/)
+	})
+
+	test('injectShadowAtEdges disambiguates overloaded functions by canonical parameter signature', () => {
+		const source = `
+			// SPDX-License-Identifier: MIT
+			pragma solidity ^0.8.30;
+			contract Overloaded {
+				uint256 public hits;
+				function ping(uint256 value) external returns (uint256) {
+					return value + 1;
+				}
+				function ping(address target) external pure returns (address) {
+					return target;
+				}
+			}
+		`
+		const output = new Ast({ solcVersion: DEFAULT_SOLC_VERSION, instrumentedContract: 'Overloaded' })
+			.fromSource(source)
+			.injectShadowAtEdges('ping(uint)', {
+				before: 'hits += 1;',
+			})
+			.validate()
+			.compile()
+
+		expect(output.hasCompilerErrors()).toBe(false)
+		if (output.hasCompilerErrors()) {
+			throw new Error(`Unexpected compiler errors: ${JSON.stringify(output.errors)}`)
+		}
+		expect(output.artifact.contracts.Overloaded?.deployedBytecode?.hex).toMatch(/^0x[\da-f]+$/)
+	})
 })

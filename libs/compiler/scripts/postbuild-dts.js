@@ -122,7 +122,7 @@ function collectBuildDefinitions(sourceText) {
 
 	const visit = (node) => {
 		if (ts.isVariableStatement(node)) {
-			collectVariableDefinitions(list, sourceFile, sourceText, node)
+			collectBuildVariableDefinitions(map, sourceFile, sourceText, node)
 			return
 		}
 
@@ -204,6 +204,40 @@ function collectVariableDefinitions(bucket, sourceFile, sourceText, statement) {
 				members: [],
 			},
 		})
+	}
+}
+
+function collectBuildVariableDefinitions(map, sourceFile, sourceText, statement) {
+	const commentInfo = extractCommentInfo(sourceText, statement)
+	const leadingEnd = commentInfo ? commentInfo.start : statement.getStart(sourceFile)
+	const leadingText = sourceText.slice(statement.getFullStart(), leadingEnd)
+	const { prefix, indent } = splitLeading(leadingText)
+	const declarationIndent = getIndentForPosition(sourceText, statement.getStart(sourceFile))
+	const comment = commentInfo?.text ? { text: commentInfo.text, indent } : null
+
+	for (const declaration of statement.declarationList.declarations) {
+		if (!ts.isIdentifier(declaration.name)) {
+			continue
+		}
+
+		const name = declaration.name.text
+		const entry = {
+			name,
+			kind: 'const',
+			prefix,
+			indent: declarationIndent,
+			comment,
+			memberComments: null,
+			replaceStart: statement.getFullStart(),
+			replaceEnd: statement.getEnd(),
+		}
+
+		const list = map.get(name)
+		if (list) {
+			list.push(entry)
+		} else {
+			map.set(name, [entry])
+		}
 	}
 }
 

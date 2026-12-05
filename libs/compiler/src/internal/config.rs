@@ -149,7 +149,7 @@ pub struct CompilerConfig {
   pub solc_settings: Settings,
   /// Resolved Vyper settings used when `language == CompilerLanguage::Vyper`.
   pub vyper_settings: VyperCompilerSettings,
-  /// Controls whether synthetic projects cache inline sources on disk (`~/.tevm/virtual-sources`).
+  /// Controls whether synthetic projects cache inline sources on disk (`.tevm/virtual-sources`).
   pub cache_enabled: bool,
   /// Forces offline compilation when `true`. When `false`, Foundry may fetch remappings on demand.
   pub offline_mode: bool,
@@ -278,7 +278,7 @@ pub struct CompilerConfigOptions {
   /// Vyper-specific overrides applied whenever the active language front-end is `Vyper`.
   pub vyper: VyperConfigOptions,
   /// Overrides the cache flag. Set to `false` to avoid writing virtual sources to
-  /// `~/.tevm/virtual-sources` during inline compilations.
+  /// `.tevm/virtual-sources` under the project root during inline compilations.
   pub cache_enabled: Option<bool>,
   /// Forces offline compilation. Useful when you need deterministic builds without network access.
   pub offline_mode: Option<bool>,
@@ -582,7 +582,7 @@ pub struct JsCompilerConfigOptions {
   #[napi(ts_type = "VyperCompilerConfig | undefined")]
   pub vyper_settings: Option<JsVyperCompilerConfig>,
   /// Enables the synthetic workspace cache used for inline sources. When `true` (default) we cache
-  /// sources under `~/.tevm/virtual-sources`; `false` keeps everything in-memory for ephemeral runs.
+  /// sources under `.tevm/virtual-sources` inside the project root; `false` keeps everything in-memory for ephemeral runs.
   #[napi(ts_type = "boolean | undefined")]
   pub cache_enabled: Option<bool>,
   /// Prevents network access during compilation. Defaults to `false` so Foundry can download
@@ -629,11 +629,11 @@ pub struct JsCompilerConfigOptions {
   #[napi(ts_type = "string[] | undefined")]
   pub ignored_paths: Option<Vec<String>>,
   /// Lowest severity level to surface (`"error"`, `"warning"`, or `"info"`). Defaults to
-  /// `"Error"` which hides warnings.
+  /// `"error"` which hides warnings.
   #[napi(ts_type = "string | undefined")]
   pub compiler_severity: Option<String>,
   /// Controls the logging verbosity (`"silent"`, `"error"`, `"warn"`, `"info"`). Defaults to
-  /// `"info"`.
+  /// `"silent"`.
   #[napi(ts_type = "LoggingLevel | undefined")]
   pub logging_level: Option<JsLoggingLevel>,
 }

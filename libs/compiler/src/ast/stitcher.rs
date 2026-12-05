@@ -238,6 +238,9 @@ fn function_kind_tag(function: &Value) -> String {
 }
 
 fn parameter_type_key(param: &Value, idx: usize) -> Result<String, AstError> {
+  if let Some(type_name) = param.get("typeName") {
+    return serialise_normalised_type(type_name);
+  }
   if let Some(identifier) = param
     .get("typeDescriptions")
     .and_then(|value| value.get("typeIdentifier"))
@@ -252,29 +255,38 @@ fn parameter_type_key(param: &Value, idx: usize) -> Result<String, AstError> {
   {
     return Ok(type_string.to_string());
   }
-  if let Some(type_name) = param.get("typeName") {
-    return serialise_without_ids(type_name);
-  }
   Ok(format!("__anon_parameter_{}", idx))
 }
 
-fn serialise_without_ids(node: &Value) -> Result<String, AstError> {
+fn serialise_normalised_type(node: &Value) -> Result<String, AstError> {
   let mut clone = node.clone();
-  drop_ids(&mut clone);
+  normalise_type_node(&mut clone);
   serde_json::to_string(&clone).map_err(|err| AstError::JsonError(err.to_string()))
 }
 
-fn drop_ids(node: &mut Value) {
+fn normalise_type_node(node: &mut Value) {
   match node {
     Value::Object(map) => {
       map.remove("id");
+      map.remove("src");
+      map.remove("referencedDeclaration");
+      map.remove("typeDescriptions");
+      if map.get("nodeType").and_then(Value::as_str) == Some("ElementaryTypeName") {
+        if let Some(Value::String(name)) = map.get_mut("name") {
+          match name.as_str() {
+            "uint" => *name = "uint256".to_string(),
+            "int" => *name = "int256".to_string(),
+            _ => {}
+          }
+        }
+      }
       for child in map.values_mut() {
-        drop_ids(child);
+        normalise_type_node(child);
       }
     }
     Value::Array(items) => {
       for item in items {
-        drop_ids(item);
+        normalise_type_node(item);
       }
     }
     _ => {}

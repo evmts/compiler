@@ -31,7 +31,7 @@ pub struct ProjectPaths {
   /// Extra paths permitted by solc's `--allow-paths` flag.
   pub allowed_paths: Vec<String>,
   /// The path to the virtual sources directory used for caching inline inputs (for synthetic
-  /// projects this lives under `~/.tevm/virtual-sources`).
+  /// projects this lives under `.tevm/virtual-sources` inside the project root).
   pub virtual_sources: Option<String>,
 }
 

@@ -22,7 +22,10 @@
     - `compiler.foundry.spec.ts` – Clones the Foundry fixture project and verifies project-bound compilation flows: `compileProject`, `compileContract`, per-call overrides, and canonical path resolution.
     - `compiler.hardhat.spec.ts` – Mirrors the Foundry suite for Hardhat fixtures, confirming normalised configuration, cache directories, and build-info integration.
     - `contract.spec.ts` – Validates the TypeScript-level contract wrapper: mutation helpers (`withAddress`, `withCreationBytecode`, etc.) and JSON serialisation.
+    - `integrations.spec.ts` – End-to-end AST shadowing and contract execution flows with Tevm and `@shazow/whatsabi` (Uniswap v3/v4, Compound v2, Seaport, ERC721A).
+    - `logger.spec.ts` – Verifies Rust-to-JS console log forwarding and `loggingLevel` filtering (`silent`, `error`, `warn`, `info`).
     - `typecheck.spec.ts` – Contains TypeScript type assertions that encode expectations for the public `.d.ts` surface, ensuring the emitted declarations stay sound.
+    - `node-smoke.cjs` – Node.js smoke tests (`node --test`) verifying native loading, AST recompilation, and project cache reuse.
     
     ## Core Concepts
     
@@ -31,7 +34,7 @@
     - **AST Instrumentation:** `new Ast({ instrumentedContract: 'Target', solcVersion: '0.8.30' }).fromSource(source).injectShadow(fragment)` returns a stitched AST for further manipulation or compilation.
     - **Contract State Helpers:** `Contract.fromSolcContractOutput(name, artifact)` wraps standard JSON output, allowing selective mutation (`withAddress`, `withCreationBytecode`, etc.) before serialising with `.toJson()`.
     
-    Refer to the individual test files for executable examples of each workflow. This guide intentionally omits build commands, Nx targets, and release procedures to keep the focus on the runtime API and its intended usage scenarios.***
+    Refer to the individual test files for executable examples of each workflow. This guide intentionally omits build commands, Nx targets, and release procedures to keep the focus on the runtime API and its intended usage scenarios.
   </guide>
 
   <readme format="markdown">
@@ -563,7 +566,7 @@
       vyperSettings?: VyperCompilerConfig | undefined
       /**
        * Enables the synthetic workspace cache used for inline sources. When `true` (default) we cache
-       * sources under `~/.tevm/virtual-sources`; `false` keeps everything in-memory for ephemeral runs.
+       * sources under `.tevm/virtual-sources` inside the project root; `false` keeps everything in-memory for ephemeral runs.
        */
       cacheEnabled?: boolean | undefined
       /**
@@ -613,12 +616,12 @@
       ignoredPaths?: string[] | undefined
       /**
        * Lowest severity level to surface (`"error"`, `"warning"`, or `"info"`). Defaults to
-       * `"Error"` which hides warnings.
+       * `"error"` which hides warnings.
        */
       compilerSeverity?: string | undefined
       /**
        * Controls the logging verbosity (`"silent"`, `"error"`, `"warn"`, `"info"`). Defaults to
-       * `"info"`.
+       * `"silent"`.
        */
       loggingLevel?: LoggingLevel | undefined
     }
@@ -879,7 +882,7 @@
       allowedPaths: Array<string>
       /**
        * The path to the virtual sources directory used for caching inline inputs (for synthetic
-       * projects this lives under `~/.tevm/virtual-sources`).
+       * projects this lives under `.tevm/virtual-sources` inside the project root).
        */
       virtualSources?: string
     }
@@ -1650,6 +1653,62 @@
       		const serialized = JSON.stringify(sourceUnit)
       		expect(serialized.includes('null')).toBe(false)
       	})
+      
+      	test('injectShadowAtEdges instruments single-statement do-while returns cleanly', () => {
+      		const source = `
+      			// SPDX-License-Identifier: MIT
+      			pragma solidity ^0.8.30;
+      			contract DoWhileExample {
+      				uint256 public hits;
+      				function run(uint256 x) external returns (uint256) {
+      					do return x + 1; while (false);
+      				}
+      			}
+      		`
+      		const output = new Ast({ solcVersion: DEFAULT_SOLC_VERSION, instrumentedContract: 'DoWhileExample' })
+      			.fromSource(source)
+      			.injectShadowAtEdges('run(uint256)', {
+      				before: 'hits += 1;',
+      				after: 'hits += 2;',
+      			})
+      			.validate()
+      			.compile()
+      
+      		expect(output.hasCompilerErrors()).toBe(false)
+      		if (output.hasCompilerErrors()) {
+      			throw new Error(`Unexpected compiler errors: ${JSON.stringify(output.errors)}`)
+      		}
+      		expect(output.artifact.contracts.DoWhileExample?.deployedBytecode?.hex).toMatch(/^0x[\da-f]+$/)
+      	})
+      
+      	test('injectShadowAtEdges disambiguates overloaded functions by canonical parameter signature', () => {
+      		const source = `
+      			// SPDX-License-Identifier: MIT
+      			pragma solidity ^0.8.30;
+      			contract Overloaded {
+      				uint256 public hits;
+      				function ping(uint256 value) external returns (uint256) {
+      					return value + 1;
+      				}
+      				function ping(address target) external pure returns (address) {
+      					return target;
+      				}
+      			}
+      		`
+      		const output = new Ast({ solcVersion: DEFAULT_SOLC_VERSION, instrumentedContract: 'Overloaded' })
+      			.fromSource(source)
+      			.injectShadowAtEdges('ping(uint)', {
+      				before: 'hits += 1;',
+      			})
+      			.validate()
+      			.compile()
+      
+      		expect(output.hasCompilerErrors()).toBe(false)
+      		if (output.hasCompilerErrors()) {
+      			throw new Error(`Unexpected compiler errors: ${JSON.stringify(output.errors)}`)
+      		}
+      		expect(output.artifact.contracts.Overloaded?.deployedBytecode?.hex).toMatch(/^0x[\da-f]+$/)
+      	})
       })
     </spec-file>
 
@@ -1983,24 +2042,17 @@
       const AST_DIR = join(FIXTURES_DIR, 'ast')
       const YUL_DIR = join(FIXTURES_DIR, 'yul')
       const VYPER_DIR = join(FIXTURES_DIR, 'vyper')
-      const HARDHAT_PROJECT = join(FIXTURES_DIR, 'hardhat-project')
-      const _SIMPLE_STORAGE_PATH = join(HARDHAT_PROJECT, 'contracts', 'SimpleStorage.sol')
       const INLINE_PATH = join(CONTRACTS_DIR, 'InlineExample.sol')
       const BROKEN_PATH = join(CONTRACTS_DIR, 'BrokenExample.sol')
       const MULTI_CONTRACT_PATH = join(CONTRACTS_DIR, 'MultiContract.sol')
       const WARNING_PATH = join(CONTRACTS_DIR, 'WarningContract.sol')
-      const LIBRARY_PATH = join(CONTRACTS_DIR, 'MathLib.sol')
-      const LIBRARY_CONSUMER_PATH = join(CONTRACTS_DIR, 'LibraryConsumer.sol')
       const INLINE_SOURCE = readFileSync(INLINE_PATH, 'utf8')
       const BROKEN_SOURCE = readFileSync(BROKEN_PATH, 'utf8')
       const MULTI_CONTRACT_SOURCE = readFileSync(MULTI_CONTRACT_PATH, 'utf8')
       const WARNING_SOURCE = readFileSync(WARNING_PATH, 'utf8')
-      const _LIBRARY_SOURCE = readFileSync(LIBRARY_PATH, 'utf8')
-      const _LIBRARY_CONSUMER_SOURCE = readFileSync(LIBRARY_CONSUMER_PATH, 'utf8')
       const FUNCTION_FRAGMENT = readFileSync(join(FRAGMENTS_DIR, 'function_fragment.sol'), 'utf8')
       const VARIABLE_FRAGMENT = readFileSync(join(FRAGMENTS_DIR, 'variable_fragment.sol'), 'utf8')
       const EMPTY_SOURCE_UNIT = JSON.parse(readFileSync(join(AST_DIR, 'empty_source_unit.json'), 'utf8'))
-      const _FRAGMENT_WITHOUT_TARGET = JSON.parse(readFileSync(join(AST_DIR, 'fragment_without_contract.json'), 'utf8'))
       const YUL_PATH = join(YUL_DIR, 'Echo.yul')
       const YUL_SOURCE = readFileSync(YUL_PATH, 'utf8')
       const VYPER_COUNTER_PATH = join(VYPER_DIR, 'Counter.vy')
@@ -2830,6 +2882,31 @@
       		const cloned = new Contract(snapshot)
       		expect(cloned.toJson()).toMatchObject(snapshot)
       	})
+      
+      	test('mutators preserve immutability and allow clearing optional fields', () => {
+      		const original = new Contract({ name: 'Immutable' })
+      			.withAddress('0x0000000000000000000000000000000000000001')
+      			.withCreationBytecode('0x6000')
+      			.withDeployedBytecode('0x6001')
+      
+      		const cleared = original.withAddress(undefined).withCreationBytecode(undefined).withDeployedBytecode(undefined)
+      
+      		expect(original.address).toBe('0x0000000000000000000000000000000000000001')
+      		expect(original.creationBytecode?.hex).toBe('0x6000')
+      		expect(original.deployedBytecode?.hex).toBe('0x6001')
+      		expect(cleared.address).toBeNull()
+      		expect(cleared.creationBytecode).toBeNull()
+      		expect(cleared.deployedBytecode).toBeNull()
+      		expect(cleared.toJson().address).toBeUndefined()
+      		expect(cleared.toJson().creationBytecode).toBeUndefined()
+      		expect(cleared.toJson().deployedBytecode).toBeUndefined()
+      	})
+      
+      	test('rejects invalid hex bytecode strings', () => {
+      		const base = new Contract({ name: 'BadHex' })
+      		expect(() => base.withCreationBytecode('0x123')).toThrow()
+      		expect(() => base.withDeployedBytecode('0xzzzz')).toThrow()
+      	})
       })
     </spec-file>
 
@@ -2974,7 +3051,7 @@
       					.then((response) => response.data)
       			expect(await decode(-1)).toEqual([-120])
       			expect(await decode(0)).toEqual([0, 60])
-      		})
+      		}, 30_000)
       
       		test('Uniswap v4: override hook dispatch for fork testing', async () => {
       			const { client, poolId, poolManager, defaultHooks, overrideHooks, source, swapData } = await setupUniswapV4()
@@ -3044,7 +3121,7 @@
       				args: [poolId],
       			})
       			expect((hookAfterOverride as string).toLowerCase()).toBe(defaultHooks.address.toLowerCase())
-      		})
+      		}, 30_000)
       
       		test('Compound v2: shadow exchange-rate invariant checker', async () => {
       			const { client, contract, source } = await setupCompound()
@@ -3086,7 +3163,7 @@
       
       			// The contract has an obvious intentional bug that truncates the reserves to zero, which gets the
       			// exchange rate to ignore the newly-accrued reserves, and breaks the invariant
-      			expect(
+      			await expect(
       				client.tevmContract({
       					to: contract.address,
       					abi: instrumentedContract.abi!,
@@ -3096,7 +3173,7 @@
       					addToBlockchain: true,
       				}),
       			).rejects.toThrowError('Error: BrokenInvariant()')
-      		})
+      		}, 30_000)
       
       		test('Seaport: shadow wrapper emitting ShadowSale summaries', async () => {
       			const { client, contract, source, order, fulfiller } = await setupSeaport()
@@ -3185,7 +3262,7 @@
       					considerationCredits.reduce((sum, value) => sum + value, 0n),
       				),
       			})
-      		})
+      		}, 30_000)
       	})
       
       	test('ERC721A: expose packed address data analytics', async () => {
@@ -3222,7 +3299,7 @@
       		}
       
       		const instrumentedContract = output.artifact.contracts['ERC721AMock']
-      		// Call the original contract using the intrumented bytecode
+      		// Call the original contract using the instrumented bytecode
       		// Meaning execute the instrumented (shadowed) contract in the context of the original contract
       		const res = await client.tevmContract({
       			to: contract.address,
@@ -3232,7 +3309,7 @@
       			args: [callerAddress],
       		})
       		expect(res.data).toMatchObject({ balance: 1n, minted: 1n, burned: 0n, aux: 0n })
-      	})
+      	}, 30_000)
       })
     </spec-file>
 
@@ -3242,7 +3319,6 @@
       import { Ast, Compiler, Contract } from '../build/index.js'
       
       const INLINE_SOURCE = 'contract Logger { function noop() public {} }'
-      const _INVALID_SOURCE = 'contract Broken {'
       
       const flushLogs = async () => {
       	await new Promise((resolve) => setTimeout(resolve, 100))

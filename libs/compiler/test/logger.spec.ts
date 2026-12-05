@@ -3,7 +3,6 @@ import { join } from 'node:path'
 import { Ast, Compiler, Contract } from '../build/index.js'
 
 const INLINE_SOURCE = 'contract Logger { function noop() public {} }'
-const _INVALID_SOURCE = 'contract Broken {'
 
 const flushLogs = async () => {
 	await new Promise((resolve) => setTimeout(resolve, 100))

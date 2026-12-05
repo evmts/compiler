@@ -5,7 +5,7 @@
 
 ## Mission Brief
 
-- Repository: `tevm/compiler` – Rust + N-API bridge exposing Foundry's compiler to JS/Bun/WASI. Core exports: `Compiler`, `Ast`, `Contract`, `CompileOutput`.
+- Repository: `evmts/compiler` – Rust + N-API bridge exposing Foundry's compiler to JS/Bun/WASI. Core exports: `Compiler`, `Ast`, `Contract`, `CompileOutput`.
 - Primary goal: keep the TypeScript-facing API reliable, accurately documented, and paired with real build/test coverage. Most changes require touching Rust + TS glue.
 
 ## Operating Procedure

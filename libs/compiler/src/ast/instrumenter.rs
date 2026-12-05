@@ -356,11 +356,7 @@ fn inject_after(statements: &mut Vec<Value>, template: &[Value], next_id: &mut i
       }
       Some("DoWhileStatement") => {
         if let Some(body) = statements[idx].get_mut("body") {
-          let block_statements = body
-            .get_mut("statements")
-            .and_then(|value| value.as_array_mut())
-            .ok_or_else(|| Error::new("DoWhile body missing statements array"))?;
-          inject_after(block_statements, template, next_id)?;
+          inject_into_block_or_statement(body, template, next_id)?;
         }
         idx += 1;
       }
@@ -541,6 +537,112 @@ mod tests {
 
     let err = ensure_no_inline_assembly(&block);
     assert!(err.is_err());
+  }
+
+  #[test]
+  fn inject_after_wraps_single_statement_do_while_return() {
+    let mut statements = vec![json!({
+      "nodeType": "DoWhileStatement",
+      "body": { "nodeType": "Return", "src": "0:6:0" }
+    })];
+    let template = vec![json!({
+      "nodeType": "ExpressionStatement",
+      "expression": { "nodeType": "Identifier", "name": "afterHook" }
+    })];
+
+    let mut next_id = 10;
+    inject_after(&mut statements, &template, &mut next_id).expect("inject into do-while");
+
+    let body = &statements[0]["body"];
+    assert_eq!(body["nodeType"], "Block");
+    let body_stmts = body["statements"].as_array().expect("wrapped statements");
+    assert_eq!(body_stmts.len(), 2);
+    assert_eq!(body_stmts[0]["expression"]["name"], "afterHook");
+    assert_eq!(body_stmts[1]["nodeType"], "Return");
+  }
+
+  #[test]
+  fn inject_after_instruments_block_do_while_and_single_branch_if() {
+    let mut statements = vec![
+      json!({
+        "nodeType": "DoWhileStatement",
+        "body": {
+          "nodeType": "Block",
+          "statements": [{ "nodeType": "Return" }]
+        }
+      }),
+      json!({
+        "nodeType": "IfStatement",
+        "trueBody": { "nodeType": "Return", "src": "0:6:0" },
+        "falseBody": { "nodeType": "Return", "src": "7:6:0" }
+      }),
+    ];
+    let template = vec![json!({
+      "nodeType": "ExpressionStatement",
+      "expression": { "nodeType": "Identifier", "name": "hook" }
+    })];
+
+    let mut next_id = 100;
+    inject_after(&mut statements, &template, &mut next_id).expect("inject");
+
+    assert_eq!(
+      statements[0]["body"]["statements"]
+        .as_array()
+        .unwrap()
+        .len(),
+      2
+    );
+    assert_eq!(statements[1]["trueBody"]["nodeType"], "Block");
+    assert_eq!(
+      statements[1]["trueBody"]["statements"]
+        .as_array()
+        .unwrap()
+        .len(),
+      2
+    );
+    assert_eq!(statements[1]["falseBody"]["nodeType"], "Block");
+    assert_eq!(
+      statements[1]["falseBody"]["statements"]
+        .as_array()
+        .unwrap()
+        .len(),
+      2
+    );
+  }
+
+  #[test]
+  fn ensure_no_inline_assembly_detects_nested_control_flow() {
+    let cases = [
+      json!({
+        "nodeType": "Block",
+        "statements": [{
+          "nodeType": "IfStatement",
+          "trueBody": { "nodeType": "InlineAssembly" }
+        }]
+      }),
+      json!({
+        "nodeType": "Block",
+        "statements": [{
+          "nodeType": "DoWhileStatement",
+          "body": { "nodeType": "InlineAssembly" }
+        }]
+      }),
+      json!({
+        "nodeType": "Block",
+        "statements": [{
+          "nodeType": "TryStatement",
+          "clauses": [{
+            "block": {
+              "nodeType": "Block",
+              "statements": [{ "nodeType": "InlineAssembly" }]
+            }
+          }]
+        }]
+      }),
+    ];
+    for case in cases {
+      assert!(ensure_no_inline_assembly(&case).is_err());
+    }
   }
 
   #[test]

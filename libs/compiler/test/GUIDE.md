@@ -15,7 +15,10 @@ Tests exist to document behaviour and guard against regressions. Each suite uses
 - `compiler.foundry.spec.ts` – Clones the Foundry fixture project and verifies project-bound compilation flows: `compileProject`, `compileContract`, per-call overrides, and canonical path resolution.
 - `compiler.hardhat.spec.ts` – Mirrors the Foundry suite for Hardhat fixtures, confirming normalised configuration, cache directories, and build-info integration.
 - `contract.spec.ts` – Validates the TypeScript-level contract wrapper: mutation helpers (`withAddress`, `withCreationBytecode`, etc.) and JSON serialisation.
+- `integrations.spec.ts` – End-to-end AST shadowing and contract execution flows with Tevm and `@shazow/whatsabi` (Uniswap v3/v4, Compound v2, Seaport, ERC721A).
+- `logger.spec.ts` – Verifies Rust-to-JS console log forwarding and `loggingLevel` filtering (`silent`, `error`, `warn`, `info`).
 - `typecheck.spec.ts` – Contains TypeScript type assertions that encode expectations for the public `.d.ts` surface, ensuring the emitted declarations stay sound.
+- `node-smoke.cjs` – Node.js smoke tests (`node --test`) verifying native loading, AST recompilation, and project cache reuse.
 
 ## Core Concepts
 
@@ -24,4 +27,4 @@ Tests exist to document behaviour and guard against regressions. Each suite uses
 - **AST Instrumentation:** `new Ast({ instrumentedContract: 'Target', solcVersion: '0.8.30' }).fromSource(source).injectShadow(fragment)` returns a stitched AST for further manipulation or compilation.
 - **Contract State Helpers:** `Contract.fromSolcContractOutput(name, artifact)` wraps standard JSON output, allowing selective mutation (`withAddress`, `withCreationBytecode`, etc.) before serialising with `.toJson()`.
 
-Refer to the individual test files for executable examples of each workflow. This guide intentionally omits build commands, Nx targets, and release procedures to keep the focus on the runtime API and its intended usage scenarios.***
+Refer to the individual test files for executable examples of each workflow. This guide intentionally omits build commands, Nx targets, and release procedures to keep the focus on the runtime API and its intended usage scenarios.

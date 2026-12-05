@@ -861,4 +861,32 @@ mod tests {
     assert_eq!(slots[0].start, 4);
     assert_eq!(slots[0].length, 32);
   }
+
+  #[test]
+  fn contract_bytecode_rejects_malformed_hex() {
+    assert!(ContractBytecode::from_hex_string("0x123").is_err());
+    assert!(ContractBytecode::from_hex_string("0xzzzz").is_err());
+    assert!(ContractBytecode::from_hex_string("not-hex").is_err());
+  }
+
+  proptest::proptest! {
+    #[test]
+    fn prop_contract_bytecode_hex_roundtrip(bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..256)) {
+      let original = ContractBytecode::from_bytes(bytes.clone());
+      proptest::prop_assert_eq!(original.len(), bytes.len());
+      proptest::prop_assert_eq!(original.is_empty(), bytes.is_empty());
+
+      let prefixed = original.to_hex();
+      proptest::prop_assert!(prefixed.starts_with("0x"));
+      proptest::prop_assert_eq!(prefixed.len(), 2 + bytes.len() * 2);
+
+      let from_prefixed = ContractBytecode::from_hex_string(&prefixed).expect("prefixed hex");
+      let from_bare = ContractBytecode::from_hex_string(prefixed.trim_start_matches("0x")).expect("bare hex");
+      let from_upper = ContractBytecode::from_hex_string(&format!("0x{}", prefixed.trim_start_matches("0x").to_uppercase())).expect("upper hex");
+
+      proptest::prop_assert_eq!(from_prefixed.bytes(), bytes.as_slice());
+      proptest::prop_assert_eq!(from_bare.bytes(), bytes.as_slice());
+      proptest::prop_assert_eq!(from_upper.bytes(), bytes.as_slice());
+    }
+  }
 }

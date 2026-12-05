@@ -138,7 +138,7 @@ describe('Integrations', () => {
 					.then((response) => response.data)
 			expect(await decode(-1)).toEqual([-120])
 			expect(await decode(0)).toEqual([0, 60])
-		})
+		}, 30_000)
 
 		test('Uniswap v4: override hook dispatch for fork testing', async () => {
 			const { client, poolId, poolManager, defaultHooks, overrideHooks, source, swapData } = await setupUniswapV4()
@@ -208,7 +208,7 @@ describe('Integrations', () => {
 				args: [poolId],
 			})
 			expect((hookAfterOverride as string).toLowerCase()).toBe(defaultHooks.address.toLowerCase())
-		})
+		}, 30_000)
 
 		test('Compound v2: shadow exchange-rate invariant checker', async () => {
 			const { client, contract, source } = await setupCompound()
@@ -250,7 +250,7 @@ describe('Integrations', () => {
 
 			// The contract has an obvious intentional bug that truncates the reserves to zero, which gets the
 			// exchange rate to ignore the newly-accrued reserves, and breaks the invariant
-			expect(
+			await expect(
 				client.tevmContract({
 					to: contract.address,
 					abi: instrumentedContract.abi!,
@@ -260,7 +260,7 @@ describe('Integrations', () => {
 					addToBlockchain: true,
 				}),
 			).rejects.toThrowError('Error: BrokenInvariant()')
-		})
+		}, 30_000)
 
 		test('Seaport: shadow wrapper emitting ShadowSale summaries', async () => {
 			const { client, contract, source, order, fulfiller } = await setupSeaport()
@@ -349,7 +349,7 @@ describe('Integrations', () => {
 					considerationCredits.reduce((sum, value) => sum + value, 0n),
 				),
 			})
-		})
+		}, 30_000)
 	})
 
 	test('ERC721A: expose packed address data analytics', async () => {
@@ -386,7 +386,7 @@ describe('Integrations', () => {
 		}
 
 		const instrumentedContract = output.artifact.contracts['ERC721AMock']
-		// Call the original contract using the intrumented bytecode
+		// Call the original contract using the instrumented bytecode
 		// Meaning execute the instrumented (shadowed) contract in the context of the original contract
 		const res = await client.tevmContract({
 			to: contract.address,
@@ -396,5 +396,5 @@ describe('Integrations', () => {
 			args: [callerAddress],
 		})
 		expect(res.data).toMatchObject({ balance: 1n, minted: 1n, burned: 0n, aux: 0n })
-	})
+	}, 30_000)
 })

@@ -287,7 +287,7 @@ export interface CompilerConfigOptions {
   vyperSettings?: VyperCompilerConfig | undefined
   /**
    * Enables the synthetic workspace cache used for inline sources. When `true` (default) we cache
-   * sources under `~/.tevm/virtual-sources`; `false` keeps everything in-memory for ephemeral runs.
+   * sources under `.tevm/virtual-sources` inside the project root; `false` keeps everything in-memory for ephemeral runs.
    */
   cacheEnabled?: boolean | undefined
   /**
@@ -337,12 +337,12 @@ export interface CompilerConfigOptions {
   ignoredPaths?: string[] | undefined
   /**
    * Lowest severity level to surface (`"error"`, `"warning"`, or `"info"`). Defaults to
-   * `"Error"` which hides warnings.
+   * `"error"` which hides warnings.
    */
   compilerSeverity?: string | undefined
   /**
    * Controls the logging verbosity (`"silent"`, `"error"`, `"warn"`, `"info"`). Defaults to
-   * `"info"`.
+   * `"silent"`.
    */
   loggingLevel?: LoggingLevel | undefined
 }
@@ -603,7 +603,7 @@ export interface ProjectPaths {
   allowedPaths: Array<string>
   /**
    * The path to the virtual sources directory used for caching inline inputs (for synthetic
-   * projects this lives under `~/.tevm/virtual-sources`).
+   * projects this lives under `.tevm/virtual-sources` inside the project root).
    */
   virtualSources?: string
 }

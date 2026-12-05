@@ -585,16 +585,17 @@ impl JsContract {
 
   /// Return a new wrapper with the address field updated.
   #[napi]
-  pub fn with_address(&mut self, address: Option<String>) -> napi::Result<Self> {
-    self.inner.with_address(address);
-    Ok(self.clone())
+  pub fn with_address(&self, address: Option<String>) -> napi::Result<Self> {
+    let mut next = self.clone();
+    next.inner.with_address(address);
+    Ok(next)
   }
 
   /// Return a new wrapper with the creation bytecode replaced. Accepts either a Buffer
   /// or a hex-encoded string and normalises the value internally.
   #[napi]
   pub fn with_creation_bytecode(
-    &mut self,
+    &self,
     bytecode: Option<Either<Buffer, String>>,
   ) -> napi::Result<Self> {
     let next_bytecode = match bytecode {
@@ -605,15 +606,16 @@ impl JsContract {
       ),
       None => None,
     };
-    self.inner.with_creation_bytecode(next_bytecode);
-    Ok(self.clone())
+    let mut next = self.clone();
+    next.inner.with_creation_bytecode(next_bytecode);
+    Ok(next)
   }
 
   /// Return a new wrapper with the deployed bytecode replaced. Accepts either a Buffer
   /// or a hex-encoded string and normalises the value internally.
   #[napi]
   pub fn with_deployed_bytecode(
-    &mut self,
+    &self,
     bytecode: Option<Either<Buffer, String>>,
   ) -> napi::Result<Self> {
     let next_bytecode = match bytecode {
@@ -624,8 +626,9 @@ impl JsContract {
       ),
       None => None,
     };
-    self.inner.with_deployed_bytecode(next_bytecode);
-    Ok(self.clone())
+    let mut next = self.clone();
+    next.inner.with_deployed_bytecode(next_bytecode);
+    Ok(next)
   }
 
   /// Serialise the wrapper back into a plain `ContractState` snapshot.

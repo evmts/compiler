@@ -119,4 +119,29 @@ describe('Contract', () => {
 		const cloned = new Contract(snapshot)
 		expect(cloned.toJson()).toMatchObject(snapshot)
 	})
+
+	test('mutators preserve immutability and allow clearing optional fields', () => {
+		const original = new Contract({ name: 'Immutable' })
+			.withAddress('0x0000000000000000000000000000000000000001')
+			.withCreationBytecode('0x6000')
+			.withDeployedBytecode('0x6001')
+
+		const cleared = original.withAddress(undefined).withCreationBytecode(undefined).withDeployedBytecode(undefined)
+
+		expect(original.address).toBe('0x0000000000000000000000000000000000000001')
+		expect(original.creationBytecode?.hex).toBe('0x6000')
+		expect(original.deployedBytecode?.hex).toBe('0x6001')
+		expect(cleared.address).toBeNull()
+		expect(cleared.creationBytecode).toBeNull()
+		expect(cleared.deployedBytecode).toBeNull()
+		expect(cleared.toJson().address).toBeUndefined()
+		expect(cleared.toJson().creationBytecode).toBeUndefined()
+		expect(cleared.toJson().deployedBytecode).toBeUndefined()
+	})
+
+	test('rejects invalid hex bytecode strings', () => {
+		const base = new Contract({ name: 'BadHex' })
+		expect(() => base.withCreationBytecode('0x123')).toThrow()
+		expect(() => base.withDeployedBytecode('0xzzzz')).toThrow()
+	})
 })
