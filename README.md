@@ -1,11 +1,66 @@
-# TEVM Compiler
+# `@tevm/compiler`
 
-Rust-backed tooling that exposes Foundry's Solidity/Yul/Vyper compiler stack to JavaScript runtimes via N-API bindings. The active Nx project lives in `libs/compiler/`.
+[![CI](https://github.com/evmts/compiler/actions/workflows/ci.yml/badge.svg)](https://github.com/evmts/compiler/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-## Start Here
+Rust + N-API bindings that expose Foundry's multi-language compiler stack (**Solidity**, **Yul**, and **Vyper**) to Node.js and Bun with project-aware caching (Foundry, Hardhat, or custom roots), AST instrumentation, and typed contract artifacts.
 
-- Read [`libs/compiler/README.md`](libs/compiler/README.md) for setup instructions, build/test commands, API examples, and troubleshooting notes.
-- Share [`libs/compiler/build/llms.txt`](libs/compiler/build/llms.txt) with your preferred LLM, which includes a bundle of docs, types, and specs, and ask it how to implement your feature.
-- Checkout [`libs/compiler/test/integrations.spec.ts`](libs/compiler/test/integrations.spec.ts) file for realistic use cases.
+> Looking for bundler plugins (Vite, Webpack, esbuild, Rollup) or the TypeScript LSP? See [`evmts/tevm-bundler`](https://github.com/evmts/tevm-bundler) ([bundler.tevm.sh](https://bundler.tevm.sh)).
 
-Everything else in the repository exists to support the `@tevm/compiler` package surfaced there.
+## Quick Start
+
+```ts
+import { Compiler } from '@tevm/compiler'
+
+await Compiler.installSolcVersion('0.8.30')
+
+const compiler = new Compiler({
+  solcVersion: '0.8.30',
+  cacheEnabled: false,
+  solcSettings: { optimizer: { enabled: true, runs: 200 } },
+})
+
+const output = compiler.compileSources({
+  'Example.sol': `
+    // SPDX-License-Identifier: MIT
+    pragma solidity ^0.8.20;
+
+    contract Example {
+      uint256 public value;
+    }
+  `,
+})
+
+if (output.hasCompilerErrors()) {
+  console.error(output.diagnostics)
+} else {
+  console.log(output.artifacts['Example.sol'])
+}
+```
+
+## Development
+
+The active Nx package lives in [`libs/compiler/`](libs/compiler/).
+
+```bash
+# Install workspace + package dependencies
+pnpm install --frozen-lockfile
+pnpm --dir libs/compiler install --frozen-lockfile
+
+# Build native N-API bindings and curated TypeScript declarations
+pnpm nx run compiler:build
+pnpm nx run compiler:post-build
+
+# Run lint, format check, build, and full test suite
+pnpm all
+```
+
+### More Documentation
+
+- [`libs/compiler/README.md`](libs/compiler/README.md) — full API reference, toolchain prerequisites (`solc`/`svm`, `vyper`), and troubleshooting
+- [`libs/compiler/test/integrations.spec.ts`](libs/compiler/test/integrations.spec.ts) — end-to-end compilation examples
+- [`libs/compiler/build/llms.txt`](libs/compiler/build/llms.txt) — LLM-ready bundle of docs, types, and specs
+
+## License
+
+[MIT](LICENSE)
