@@ -52,10 +52,27 @@ pnpm nx run compiler:post-build
 
 # Run lint, format check, build, and full test suite
 pnpm all
+
+# Run Rust property-based fuzzing & formal AST/contract invariant suites (512+ cases each)
+pnpm run test:fuzz
+
+# Run reproducible benchmarks (Solidity compile uncached/cached, AST stitch, edge instrumentation)
+pnpm bench
+node bench/run.mjs --smoke
 ```
+
+### Verification, Fuzzing & Formal Invariants
+
+- **Rust `proptest` invariant suites (`pnpm run test:fuzz` / `cargo test --locked proptest`)**: 512+ randomized test cases per property verifying:
+  - `ast/stitcher.rs`: canonical syntax-AST signature matching (`uint`/`uint256` & `int`/`int256` aliasing, metadata invariance, overload preservation, `Safe`/`Replace` conflict resolution, and global AST node ID uniqueness).
+  - `ast/instrumenter.rs`: control-flow AST instrumentation invariants across arbitrary nested `Block`, `UncheckedBlock`, `IfStatement`, `ForStatement`, `WhileStatement`, `DoWhileStatement`, and `TryStatement` trees (exact pre-return hook coverage, single-statement branch wrapping, return-count preservation, unique fresh ID allocation, `ensure_block` idempotence, and sound/complete `InlineAssembly` rejection).
+  - `ast/utils.rs`: tree-preserving contiguous AST node ID renumbering.
+  - `contract/mod.rs`: `JsContract` copy-on-write immutability across chained `with_*` updates, `ContractBytecode` hex/bytes bijection & malformed-hex rejection, and `ContractState` JSON + `immutableReferences` round-trips.
+- **Benchmarks (`bench/run.mjs`)**: measures warmup-stabilized p50/p95/p99 latency and ops/sec for uncached & warm-cache Solidity compilation, `Ast.injectShadow` (`Safe` + `Replace`), and `Ast.injectShadowAtEdges` instrumentation.
 
 ### More Documentation
 
+- [`AGENTS.md`](AGENTS.md) — maintainer & agent workflow, VCS (`jj`), and verification gates
 - [`libs/compiler/README.md`](libs/compiler/README.md) — full API reference, toolchain prerequisites (`solc`/`svm`, `vyper`), and troubleshooting
 - [`libs/compiler/test/integrations.spec.ts`](libs/compiler/test/integrations.spec.ts) — end-to-end compilation examples
 - [`libs/compiler/build/llms.txt`](libs/compiler/build/llms.txt) — LLM-ready bundle of docs, types, and specs

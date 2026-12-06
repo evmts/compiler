@@ -667,3 +667,324 @@ mod tests {
     }
   }
 }
+
+#[cfg(test)]
+mod proptests {
+  use super::*;
+  use proptest::prelude::*;
+  use serde_json::json;
+  use std::collections::HashSet;
+
+  fn stmt_without_asm() -> impl Strategy<Value = Value> {
+    let leaf = prop_oneof![
+      Just(json!({ "nodeType": "Return", "src": "0:6:0" })),
+      any::<u16>().prop_map(|n| json!({
+        "nodeType": "ExpressionStatement",
+        "src": "0:4:0",
+        "expression": { "nodeType": "Identifier", "name": format!("stmt_{n}") }
+      })),
+    ];
+
+    leaf.prop_recursive(4, 48, 3, |inner| {
+      prop_oneof![
+        // Block
+        prop::collection::vec(inner.clone(), 0..4).prop_map(|stmts| json!({
+          "nodeType": "Block",
+          "src": "0:1:0",
+          "statements": stmts
+        })),
+        // UncheckedBlock
+        prop::collection::vec(inner.clone(), 0..4).prop_map(|stmts| json!({
+          "nodeType": "UncheckedBlock",
+          "src": "0:1:0",
+          "statements": stmts
+        })),
+        // IfStatement (single-statement or block trueBody, optional falseBody)
+        (inner.clone(), proptest::option::of(inner.clone())).prop_map(|(t, f)| {
+          match f {
+            Some(false_body) => json!({
+              "nodeType": "IfStatement",
+              "src": "0:2:0",
+              "trueBody": t,
+              "falseBody": false_body
+            }),
+            None => json!({
+              "nodeType": "IfStatement",
+              "src": "0:2:0",
+              "trueBody": t
+            }),
+          }
+        }),
+        // ForStatement
+        inner.clone().prop_map(|body| json!({
+          "nodeType": "ForStatement",
+          "src": "0:3:0",
+          "body": body
+        })),
+        // WhileStatement
+        inner.clone().prop_map(|body| json!({
+          "nodeType": "WhileStatement",
+          "src": "0:4:0",
+          "body": body
+        })),
+        // DoWhileStatement
+        inner.clone().prop_map(|body| json!({
+          "nodeType": "DoWhileStatement",
+          "src": "0:5:0",
+          "body": body
+        })),
+        // TryStatement with 1..=2 clauses
+        prop::collection::vec(prop::collection::vec(inner, 0..3), 1..3).prop_map(|clauses| {
+          let clause_nodes: Vec<Value> = clauses
+            .into_iter()
+            .map(|stmts| {
+              json!({
+                "nodeType": "TryCatchClause",
+                "block": {
+                  "nodeType": "Block",
+                  "src": "0:6:0",
+                  "statements": stmts
+                }
+              })
+            })
+            .collect();
+          json!({
+            "nodeType": "TryStatement",
+            "src": "0:6:0",
+            "clauses": clause_nodes
+          })
+        }),
+      ]
+    })
+  }
+
+  fn count_returns(stmts: &[Value]) -> usize {
+    stmts.iter().map(count_returns_in_stmt).sum()
+  }
+
+  fn count_returns_in_stmt(stmt: &Value) -> usize {
+    match node_type(stmt) {
+      Some("Return") => 1,
+      Some("Block") | Some("UncheckedBlock") => stmt
+        .get("statements")
+        .and_then(Value::as_array)
+        .map(|arr| count_returns(arr))
+        .unwrap_or(0),
+      Some("IfStatement") => {
+        let t = stmt.get("trueBody").map(count_returns_in_stmt).unwrap_or(0);
+        let f = stmt
+          .get("falseBody")
+          .map(count_returns_in_stmt)
+          .unwrap_or(0);
+        t + f
+      }
+      Some("ForStatement") | Some("WhileStatement") | Some("DoWhileStatement") => {
+        stmt.get("body").map(count_returns_in_stmt).unwrap_or(0)
+      }
+      Some("TryStatement") => stmt
+        .get("clauses")
+        .and_then(Value::as_array)
+        .map(|clauses| {
+          clauses
+            .iter()
+            .filter_map(|c| c.get("block"))
+            .map(count_returns_in_stmt)
+            .sum()
+        })
+        .unwrap_or(0),
+      _ => 0,
+    }
+  }
+
+  fn is_hook_stmt(stmt: &Value, expected_idx: usize) -> bool {
+    stmt.get("nodeType").and_then(Value::as_str) == Some("ExpressionStatement")
+      && stmt.get("hookIdx").and_then(Value::as_u64) == Some(expected_idx as u64)
+  }
+
+  fn assert_control_flow_invariants(
+    stmts: &[Value],
+    template_len: usize,
+  ) -> std::result::Result<(), TestCaseError> {
+    for (idx, stmt) in stmts.iter().enumerate() {
+      match node_type(stmt) {
+        Some("Return") => {
+          prop_assert!(
+            idx >= template_len,
+            "Return at index {idx} was not preceded by {template_len} after-hook statements"
+          );
+          for k in 0..template_len {
+            let hook_pos = idx - template_len + k;
+            prop_assert!(
+              is_hook_stmt(&stmts[hook_pos], k),
+              "Expected hook[{k}] immediately before Return"
+            );
+          }
+        }
+        Some("Block") | Some("UncheckedBlock") => {
+          let inner = stmt["statements"].as_array().expect("block statements");
+          assert_control_flow_invariants(inner, template_len)?;
+        }
+        Some("IfStatement") => {
+          let t = stmt.get("trueBody").expect("trueBody");
+          prop_assert!(
+            matches!(node_type(t), Some("Block") | Some("UncheckedBlock")),
+            "IfStatement trueBody must be normalized to a Block/UncheckedBlock"
+          );
+          assert_control_flow_invariants(
+            t["statements"].as_array().expect("true stmts"),
+            template_len,
+          )?;
+          if let Some(f) = stmt.get("falseBody") {
+            prop_assert!(
+              matches!(node_type(f), Some("Block") | Some("UncheckedBlock")),
+              "IfStatement falseBody must be normalized to a Block/UncheckedBlock"
+            );
+            assert_control_flow_invariants(
+              f["statements"].as_array().expect("false stmts"),
+              template_len,
+            )?;
+          }
+        }
+        Some("ForStatement") | Some("WhileStatement") | Some("DoWhileStatement") => {
+          let body = stmt.get("body").expect("loop body");
+          prop_assert!(
+            matches!(node_type(body), Some("Block") | Some("UncheckedBlock")),
+            "Loop body must be normalized to a Block/UncheckedBlock"
+          );
+          assert_control_flow_invariants(
+            body["statements"].as_array().expect("loop stmts"),
+            template_len,
+          )?;
+        }
+        Some("TryStatement") => {
+          for clause in stmt["clauses"].as_array().expect("try clauses") {
+            let block_stmts = clause["block"]["statements"]
+              .as_array()
+              .expect("clause stmts");
+            assert_control_flow_invariants(block_stmts, template_len)?;
+          }
+        }
+        _ => {}
+      }
+    }
+    Ok(())
+  }
+
+  fn collect_allocated_ids(value: &Value, ids: &mut Vec<i64>) {
+    match value {
+      Value::Object(map) => {
+        if let Some(id) = map.get("id").and_then(Value::as_i64) {
+          ids.push(id);
+        }
+        for child in map.values() {
+          collect_allocated_ids(child, ids);
+        }
+      }
+      Value::Array(items) => {
+        for item in items {
+          collect_allocated_ids(item, ids);
+        }
+      }
+      _ => {}
+    }
+  }
+
+  proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    #[test]
+    fn inject_after_covers_every_return_wraps_control_flow_and_allocates_unique_ids(
+      mut stmts in prop::collection::vec(stmt_without_asm(), 0..5),
+      template_len in 1usize..4,
+      initial_next_id in 0i64..500,
+    ) {
+      let returns_before = count_returns(&stmts);
+      let template: Vec<Value> = (0..template_len)
+        .map(|k| json!({
+          "nodeType": "ExpressionStatement",
+          "hookIdx": k,
+          "expression": { "nodeType": "Identifier", "name": format!("afterHook_{k}") }
+        }))
+        .collect();
+
+      let mut next_id = initial_next_id;
+      inject_after(&mut stmts, &template, &mut next_id).expect("inject_after succeeds");
+
+      // 1. Return count is strictly invariant.
+      prop_assert_eq!(count_returns(&stmts), returns_before);
+      // 2. Every return at any depth is immediately preceded by exact template clones,
+      //    and all if/for/while/do-while branches are normalized to Blocks.
+      assert_control_flow_invariants(&stmts, template_len)?;
+      // 3. Every allocated ID is strictly > initial_next_id and pairwise unique.
+      let mut allocated = Vec::new();
+      collect_allocated_ids(&Value::Array(stmts), &mut allocated);
+      let unique: HashSet<i64> = allocated.iter().copied().collect();
+      prop_assert_eq!(allocated.len(), unique.len());
+      for id in &allocated {
+        prop_assert!(*id > initial_next_id);
+        prop_assert!(*id <= next_id);
+      }
+      prop_assert_eq!(next_id, initial_next_id + allocated.len() as i64);
+    }
+
+    #[test]
+    fn ensure_no_inline_assembly_accepts_all_clean_trees_and_rejects_injected_assembly(
+      stmts in prop::collection::vec(stmt_without_asm(), 0..5),
+      wrapper_kind in 0u8..7,
+    ) {
+      let clean_block = json!({
+        "nodeType": "Block",
+        "statements": stmts.clone()
+      });
+      prop_assert!(ensure_no_inline_assembly(&clean_block).is_ok());
+
+      let asm = json!({ "nodeType": "InlineAssembly" });
+      let wrapped_asm = match wrapper_kind {
+        0 => asm,
+        1 => json!({ "nodeType": "UncheckedBlock", "statements": [asm] }),
+        2 => json!({ "nodeType": "IfStatement", "trueBody": asm }),
+        3 => json!({ "nodeType": "IfStatement", "trueBody": { "nodeType": "Block", "statements": [] }, "falseBody": asm }),
+        4 => json!({ "nodeType": "ForStatement", "body": asm }),
+        5 => json!({ "nodeType": "WhileStatement", "body": asm }),
+        _ => json!({ "nodeType": "DoWhileStatement", "body": asm }),
+      };
+      let mut dirty_stmts = stmts;
+      dirty_stmts.push(wrapped_asm);
+      let dirty_block = json!({
+        "nodeType": "Block",
+        "statements": dirty_stmts
+      });
+      prop_assert!(ensure_no_inline_assembly(&dirty_block).is_err());
+    }
+
+    #[test]
+    fn ensure_block_is_idempotent_and_preserves_original_statement(
+      stmt in stmt_without_asm(),
+      initial_next_id in 0i64..1000,
+    ) {
+      let was_block = matches!(node_type(&stmt), Some("Block") | Some("UncheckedBlock"));
+      let original = stmt.clone();
+      let mut node = stmt;
+      let mut next_id = initial_next_id;
+
+      ensure_block(&mut node, &mut next_id).expect("first ensure_block");
+      if was_block {
+        prop_assert_eq!(node.clone(), original);
+        prop_assert_eq!(next_id, initial_next_id);
+      } else {
+        prop_assert_eq!(node_type(&node), Some("Block"));
+        prop_assert_eq!(next_id, initial_next_id + 1);
+        let wrapped = node["statements"].as_array().expect("statements");
+        prop_assert_eq!(wrapped.len(), 1);
+        prop_assert_eq!(&wrapped[0], &original);
+      }
+
+      // Calling ensure_block a second time must be a strict no-op.
+      let after_first = node.clone();
+      let id_after_first = next_id;
+      ensure_block(&mut node, &mut next_id).expect("second ensure_block");
+      prop_assert_eq!(node, after_first);
+      prop_assert_eq!(next_id, id_after_first);
+    }
+  }
+}

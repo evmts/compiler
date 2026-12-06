@@ -64,7 +64,7 @@
 			"dependsOn": ["post-build"],
 			"executor": "nx:run-commands",
 			"options": {
-				"command": "node bench/compile.cjs",
+				"command": "node ../../bench/run.mjs",
 				"cwd": "libs/compiler"
 			}
 		},

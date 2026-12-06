@@ -12,7 +12,8 @@
     "release:init": "changeset",
     "release:version": "changeset version",
     "release:publish": "changeset publish",
-    "test": "nx run-many -t test"
+    "test": "nx run-many -t test",
+    "test:fuzz": "cargo test --locked proptest"
   },
   "private": true,
   "devDependencies": {

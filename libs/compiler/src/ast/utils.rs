@@ -98,6 +98,8 @@ mod tests {
   }
 
   proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
     #[test]
     fn renumbering_preserves_tree_and_assigns_contiguous_ids(original in ast_nodes()) {
       let mut original_without_ids = original.clone();

@@ -350,3 +350,342 @@ fn assign_ids_with_snapshot(
     _ => {}
   }
 }
+
+#[cfg(test)]
+mod proptests {
+  use super::*;
+  use proptest::prelude::*;
+  use std::collections::HashSet;
+
+  fn elementary_type_pair() -> impl Strategy<Value = (&'static str, &'static str)> {
+    prop_oneof![
+      Just(("uint", "uint256")),
+      Just(("uint256", "uint256")),
+      Just(("int", "int256")),
+      Just(("int256", "int256")),
+      Just(("address", "address")),
+      Just(("bool", "bool")),
+      Just(("bytes32", "bytes32")),
+      Just(("string", "string")),
+      Just(("uint8", "uint8")),
+    ]
+  }
+
+  fn make_param(type_name: Value, id: i64, src: &str, ref_decl: i64, param_name: &str) -> Value {
+    json!({
+      "nodeType": "VariableDeclaration",
+      "id": id,
+      "src": src,
+      "name": param_name,
+      "typeName": type_name,
+      "typeDescriptions": {
+        "typeIdentifier": format!("t_ignored_{}", id),
+        "typeString": format!("ignored_{}", id)
+      },
+      "referencedDeclaration": ref_decl
+    })
+  }
+
+  fn make_function_node(
+    id: i64,
+    name: &str,
+    kind: &str,
+    params: Vec<Value>,
+    body_tag: i64,
+  ) -> Value {
+    json!({
+      "nodeType": "FunctionDefinition",
+      "id": id,
+      "src": format!("{}:10:0", id),
+      "name": name,
+      "kind": kind,
+      "parameters": {
+        "nodeType": "ParameterList",
+        "id": id + 1,
+        "parameters": params
+      },
+      "body": {
+        "nodeType": "Block",
+        "id": id + 2,
+        "statements": [
+          { "nodeType": "ExpressionStatement", "id": id + 3, "tag": body_tag }
+        ]
+      }
+    })
+  }
+
+  fn make_var_node(id: i64, name: &str, init_tag: i64) -> Value {
+    json!({
+      "nodeType": "VariableDeclaration",
+      "id": id,
+      "name": name,
+      "initTag": init_tag
+    })
+  }
+
+  fn collect_all_ids(node: &Value, ids: &mut Vec<i64>) {
+    match node {
+      Value::Object(map) => {
+        if let Some(id) = map.get("id").and_then(Value::as_i64) {
+          ids.push(id);
+        }
+        for child in map.values() {
+          collect_all_ids(child, ids);
+        }
+      }
+      Value::Array(items) => {
+        for item in items {
+          collect_all_ids(item, ids);
+        }
+      }
+      _ => {}
+    }
+  }
+
+  proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    #[test]
+    fn signature_canonicalizes_aliases_and_ignores_ast_metadata(
+      pairs in prop::collection::vec(elementary_type_pair(), 0..6),
+      ids_a in prop::collection::vec(1i64..10_000, 6),
+      ids_b in prop::collection::vec(10_001i64..20_000, 6),
+      ref_a in 1i64..1000,
+      ref_b in 1001i64..2000,
+      wrap_array in any::<bool>(),
+    ) {
+      let mut params_a = Vec::with_capacity(pairs.len());
+      let mut params_b = Vec::with_capacity(pairs.len());
+
+      for (idx, (alias, canonical)) in pairs.iter().enumerate() {
+        let mut type_a = json!({
+          "nodeType": "ElementaryTypeName",
+          "id": ids_a[idx],
+          "src": format!("{}:4:0", ids_a[idx]),
+          "name": alias,
+          "referencedDeclaration": ref_a,
+          "typeDescriptions": { "typeString": alias }
+        });
+        let mut type_b = json!({
+          "nodeType": "ElementaryTypeName",
+          "id": ids_b[idx],
+          "src": format!("{}:9:1", ids_b[idx]),
+          "name": canonical,
+          "referencedDeclaration": ref_b,
+          "typeDescriptions": { "typeString": canonical }
+        });
+        if wrap_array {
+          type_a = json!({
+            "nodeType": "ArrayTypeName",
+            "id": ids_a[idx] + 50_000,
+            "src": "1:2:0",
+            "baseType": type_a
+          });
+          type_b = json!({
+            "nodeType": "ArrayTypeName",
+            "id": ids_b[idx] + 60_000,
+            "src": "9:8:7",
+            "baseType": type_b
+          });
+        }
+        params_a.push(make_param(type_a, ids_a[idx] + 100_000, "0:1:0", ref_a, &format!("a{idx}")));
+        params_b.push(make_param(type_b, ids_b[idx] + 200_000, "9:9:9", ref_b, &format!("b{idx}")));
+      }
+
+      let fn_a = make_function_node(1, "transfer", "function", params_a, 1);
+      let fn_b = make_function_node(99, "transfer", "function", params_b, 2);
+
+      let sig_a = function_signature(&fn_a).expect("sig a");
+      let sig_b = function_signature(&fn_b).expect("sig b");
+      prop_assert_eq!(sig_a.len(), pairs.len());
+      prop_assert_eq!(sig_a, sig_b);
+    }
+
+    #[test]
+    fn signature_distinguishes_distinct_parameter_types_and_counts(
+      prefix in prop::collection::vec(prop_oneof![Just("address"), Just("uint256"), Just("bool"), Just("bytes32")], 0..4),
+      ty_a in prop_oneof![Just("address"), Just("uint256"), Just("bool"), Just("bytes32")],
+      ty_b in prop_oneof![Just("address"), Just("uint256"), Just("bool"), Just("bytes32")],
+    ) {
+      let build = |types: &[&str]| {
+        let params = types
+          .iter()
+          .enumerate()
+          .map(|(i, t)| {
+            make_param(
+              json!({ "nodeType": "ElementaryTypeName", "name": t }),
+              (i as i64) + 10,
+              "0:0:0",
+              0,
+              "p",
+            )
+          })
+          .collect();
+        make_function_node(1, "overloaded", "function", params, 0)
+      };
+
+      let mut types_a = prefix.clone();
+      types_a.push(ty_a);
+      let mut types_b = prefix.clone();
+      types_b.push(ty_b);
+
+      let sig_prefix = function_signature(&build(&prefix)).expect("prefix sig");
+      let sig_a = function_signature(&build(&types_a)).expect("sig a");
+      let sig_b = function_signature(&build(&types_b)).expect("sig b");
+
+      prop_assert_ne!(sig_prefix, sig_a.clone());
+      if ty_a == ty_b {
+        prop_assert_eq!(sig_a, sig_b);
+      } else {
+        prop_assert_ne!(sig_a, sig_b);
+      }
+    }
+
+    #[test]
+    fn stitch_safe_appends_all_fragment_nodes_with_fresh_unique_ids(
+      target_vars in prop::collection::vec("[a-z]{3,8}", 0..5),
+      frag_vars in prop::collection::vec("[a-z]{3,8}", 1..5),
+    ) {
+      let mut next_id = 10i64;
+      let target_nodes: Vec<Value> = target_vars
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+          next_id += 1;
+          make_var_node(next_id, name, i as i64)
+        })
+        .collect();
+      let max_target_id = next_id;
+
+      let mut unit = json!({
+        "nodeType": "SourceUnit",
+        "id": 1,
+        "nodes": [{
+          "nodeType": "ContractDefinition",
+          "id": 2,
+          "name": "Target",
+          "nodes": target_nodes.clone()
+        }]
+      });
+
+      let fragment_nodes: Vec<Value> = frag_vars
+        .iter()
+        .enumerate()
+        .map(|(i, name)| make_var_node((i as i64) + 1, name, 900 + i as i64))
+        .collect();
+      let fragment_contract = json!({
+        "nodeType": "ContractDefinition",
+        "id": 999,
+        "name": "__AstFragment",
+        "nodes": fragment_nodes
+      });
+
+      stitch_fragment_nodes_into_contract(
+        &mut unit,
+        0,
+        &fragment_contract,
+        max_target_id,
+        ResolveConflictStrategy::Safe,
+      )
+      .expect("safe stitch");
+
+      let result_nodes = unit["nodes"][0]["nodes"].as_array().expect("nodes array");
+      prop_assert_eq!(result_nodes.len(), target_vars.len() + frag_vars.len());
+      // Original target nodes remain untouched at the prefix.
+      prop_assert_eq!(&result_nodes[..target_vars.len()], target_nodes.as_slice());
+
+      // All IDs across the stitched SourceUnit are globally unique and new nodes exceed max_target_id.
+      let mut all_ids = Vec::new();
+      collect_all_ids(&unit, &mut all_ids);
+      let unique: HashSet<i64> = all_ids.iter().copied().collect();
+      prop_assert_eq!(all_ids.len(), unique.len());
+      for appended in &result_nodes[target_vars.len()..] {
+        prop_assert!(appended["id"].as_i64().expect("id") > max_target_id);
+      }
+    }
+
+    #[test]
+    fn stitch_replace_swaps_matching_signatures_and_preserves_overloads_and_id_uniqueness(
+      override_uses_uint_alias in any::<bool>(),
+      extra_fn_name in "[a-z]{4,9}",
+      body_tag_override in 100i64..500,
+      body_tag_extra in 501i64..900,
+    ) {
+      let fn_uint256 = make_function_node(
+        10,
+        "compute",
+        "function",
+        vec![make_param(json!({ "nodeType": "ElementaryTypeName", "name": "uint256" }), 14, "0:0:0", 0, "x")],
+        1,
+      );
+      let fn_address = make_function_node(
+        20,
+        "compute",
+        "function",
+        vec![make_param(json!({ "nodeType": "ElementaryTypeName", "name": "address" }), 24, "0:0:0", 0, "a")],
+        2,
+      );
+      let max_target_id = 30;
+      let mut unit = json!({
+        "nodeType": "SourceUnit",
+        "id": 1,
+        "nodes": [{
+          "nodeType": "ContractDefinition",
+          "id": 2,
+          "name": "Target",
+          "nodes": [fn_uint256, fn_address]
+        }]
+      });
+
+      let override_ty = if override_uses_uint_alias { "uint" } else { "uint256" };
+      let frag_override = make_function_node(
+        1,
+        "compute",
+        "function",
+        vec![make_param(json!({ "nodeType": "ElementaryTypeName", "name": override_ty }), 5, "0:0:0", 0, "y")],
+        body_tag_override,
+      );
+      let frag_extra = make_function_node(
+        50,
+        &format!("extra_{extra_fn_name}"),
+        "function",
+        vec![],
+        body_tag_extra,
+      );
+      let fragment_contract = json!({
+        "nodeType": "ContractDefinition",
+        "id": 999,
+        "name": "__AstFragment",
+        "nodes": [frag_override, frag_extra]
+      });
+
+      stitch_fragment_nodes_into_contract(
+        &mut unit,
+        0,
+        &fragment_contract,
+        max_target_id,
+        ResolveConflictStrategy::Replace,
+      )
+      .expect("replace stitch");
+
+      let nodes = unit["nodes"][0]["nodes"].as_array().expect("nodes");
+      // 2 original overloads (first replaced in-place, second untouched) + 1 appended = 3
+      prop_assert_eq!(nodes.len(), 3);
+      // Slot 0 was replaced in place and reused its original top-level ID 10.
+      prop_assert_eq!(nodes[0]["id"].as_i64(), Some(10));
+      prop_assert_eq!(nodes[0]["body"]["statements"][0]["tag"].as_i64(), Some(body_tag_override));
+      // Slot 1 overload compute(address) was NOT clobbered.
+      prop_assert_eq!(nodes[1]["id"].as_i64(), Some(20));
+      prop_assert_eq!(nodes[1]["body"]["statements"][0]["tag"].as_i64(), Some(2));
+      // Slot 2 was appended with fresh IDs > max_target_id.
+      prop_assert!(nodes[2]["id"].as_i64().expect("extra id") > max_target_id);
+      prop_assert_eq!(nodes[2]["body"]["statements"][0]["tag"].as_i64(), Some(body_tag_extra));
+
+      // All IDs across the entire stitched SourceUnit are strictly unique.
+      let mut all_ids = Vec::new();
+      collect_all_ids(&unit, &mut all_ids);
+      let unique: HashSet<i64> = all_ids.iter().copied().collect();
+      prop_assert_eq!(all_ids.len(), unique.len());
+    }
+  }
+}

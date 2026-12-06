@@ -302,14 +302,18 @@ pub fn contract_state_to_js(state: &ContractState) -> JsContractState {
 // -----------------------------------------------------------------------------
 
 fn contract_state_from_json_value(value: &Value) -> napi::Result<ContractState> {
+  contract_state_from_json_inner(value).map_err(napi_error)
+}
+
+fn contract_state_from_json_inner(value: &Value) -> std::result::Result<ContractState, String> {
   let obj = value
     .as_object()
-    .ok_or_else(|| napi_error("Contract state must be an object".to_string()))?;
+    .ok_or_else(|| "Contract state must be an object".to_string())?;
 
   let name = obj
     .get("name")
     .and_then(Value::as_str)
-    .ok_or_else(|| napi_error("Contract state requires a name".to_string()))?
+    .ok_or_else(|| "Contract state requires a name".to_string())?
     .to_string();
 
   let mut state = ContractState::new(name);
@@ -320,8 +324,8 @@ fn contract_state_from_json_value(value: &Value) -> napi::Result<ContractState> 
     .get("sourceId")
     .and_then(Value::as_u64)
     .map(|value| value as u32);
-  state.creation_bytecode = json_to_bytecode(obj.get("creationBytecode"))?;
-  state.deployed_bytecode = json_to_bytecode(obj.get("deployedBytecode"))?;
+  state.creation_bytecode = json_to_bytecode_inner(obj.get("creationBytecode"))?;
+  state.deployed_bytecode = json_to_bytecode_inner(obj.get("deployedBytecode"))?;
   state.metadata = clone_non_null(obj.get("metadata"));
   state.userdoc = clone_non_null(obj.get("userdoc"));
   state.devdoc = clone_non_null(obj.get("devdoc"));
@@ -365,7 +369,9 @@ fn clone_non_null(value: Option<&Value>) -> Option<Value> {
   })
 }
 
-fn json_to_bytecode(value: Option<&Value>) -> napi::Result<Option<ContractBytecode>> {
+fn json_to_bytecode_inner(
+  value: Option<&Value>,
+) -> std::result::Result<Option<ContractBytecode>, String> {
   let Some(value) = value else {
     return Ok(None);
   };
@@ -377,17 +383,17 @@ fn json_to_bytecode(value: Option<&Value>) -> napi::Result<Option<ContractByteco
   if let Some(string) = value.as_str() {
     return ContractBytecode::from_hex_string(string)
       .map(Some)
-      .map_err(|err| napi_error(format!("Invalid hex-encoded bytecode: {err}")));
+      .map_err(|err| format!("Invalid hex-encoded bytecode: {err}"));
   }
 
   let obj = value
     .as_object()
-    .ok_or_else(|| napi_error("Bytecode must be a string or object".to_string()))?;
+    .ok_or_else(|| "Bytecode must be a string or object".to_string())?;
 
   if let Some(hex) = obj.get("hex").and_then(Value::as_str) {
     return ContractBytecode::from_hex_string(hex)
       .map(Some)
-      .map_err(|err| napi_error(format!("Invalid hex-encoded bytecode: {err}")));
+      .map_err(|err| format!("Invalid hex-encoded bytecode: {err}"));
   }
 
   if let Some(bytes) = obj.get("bytes") {
@@ -396,9 +402,9 @@ fn json_to_bytecode(value: Option<&Value>) -> napi::Result<Option<ContractByteco
       for entry in array {
         let value = entry
           .as_u64()
-          .ok_or_else(|| napi_error("Bytecode bytes must be numbers".to_string()))?;
+          .ok_or_else(|| "Bytecode bytes must be numbers".to_string())?;
         if value > 0xff {
-          return Err(napi_error("Bytecode bytes must be < 256".to_string()));
+          return Err("Bytecode bytes must be < 256".to_string());
         }
         buffer.push(value as u8);
       }
@@ -412,9 +418,9 @@ fn json_to_bytecode(value: Option<&Value>) -> napi::Result<Option<ContractByteco
       for entry in data {
         let value = entry
           .as_u64()
-          .ok_or_else(|| napi_error("Buffer data must be numbers".to_string()))?;
+          .ok_or_else(|| "Buffer data must be numbers".to_string())?;
         if value > 0xff {
-          return Err(napi_error("Buffer data must be < 256".to_string()));
+          return Err("Buffer data must be < 256".to_string());
         }
         buffer.push(value as u8);
       }
@@ -422,7 +428,7 @@ fn json_to_bytecode(value: Option<&Value>) -> napi::Result<Option<ContractByteco
     }
   }
 
-  Err(napi_error("Invalid bytecode format".to_string()))
+  Err("Invalid bytecode format".to_string())
 }
 // -----------------------------------------------------------------------------
 // JsContract wrapper (exposed via N-API)
@@ -446,6 +452,24 @@ impl JsContract {
 
   fn into_json(&self) -> JsContractState {
     contract_state_to_js(self.inner.state())
+  }
+
+  pub(crate) fn clone_with_address(&self, address: Option<String>) -> Self {
+    let mut next = self.clone();
+    next.inner.with_address(address);
+    next
+  }
+
+  pub(crate) fn clone_with_creation_bytecode(&self, bytecode: Option<ContractBytecode>) -> Self {
+    let mut next = self.clone();
+    next.inner.with_creation_bytecode(bytecode);
+    next
+  }
+
+  pub(crate) fn clone_with_deployed_bytecode(&self, bytecode: Option<ContractBytecode>) -> Self {
+    let mut next = self.clone();
+    next.inner.with_deployed_bytecode(bytecode);
+    next
   }
 }
 
@@ -586,9 +610,7 @@ impl JsContract {
   /// Return a new wrapper with the address field updated.
   #[napi]
   pub fn with_address(&self, address: Option<String>) -> napi::Result<Self> {
-    let mut next = self.clone();
-    next.inner.with_address(address);
-    Ok(next)
+    Ok(self.clone_with_address(address))
   }
 
   /// Return a new wrapper with the creation bytecode replaced. Accepts either a Buffer
@@ -606,9 +628,7 @@ impl JsContract {
       ),
       None => None,
     };
-    let mut next = self.clone();
-    next.inner.with_creation_bytecode(next_bytecode);
-    Ok(next)
+    Ok(self.clone_with_creation_bytecode(next_bytecode))
   }
 
   /// Return a new wrapper with the deployed bytecode replaced. Accepts either a Buffer
@@ -626,14 +646,184 @@ impl JsContract {
       ),
       None => None,
     };
-    let mut next = self.clone();
-    next.inner.with_deployed_bytecode(next_bytecode);
-    Ok(next)
+    Ok(self.clone_with_deployed_bytecode(next_bytecode))
   }
 
   /// Serialise the wrapper back into a plain `ContractState` snapshot.
   #[napi]
   pub fn to_json(&self) -> JsContractState {
     self.into_json()
+  }
+}
+
+#[cfg(test)]
+mod proptests {
+  use super::*;
+  use proptest::prelude::*;
+  use std::collections::BTreeMap;
+
+  fn hex_address() -> impl Strategy<Value = String> {
+    prop::collection::vec(any::<u8>(), 20).prop_map(|bytes| format!("0x{}", hex::encode(bytes)))
+  }
+
+  fn bytecode_bytes() -> impl Strategy<Value = Vec<u8>> {
+    prop::collection::vec(any::<u8>(), 0..128)
+  }
+
+  proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    #[test]
+    fn js_contract_updates_are_copy_on_write_and_never_mutate_original(
+      name in "[A-Za-z][A-Za-z0-9_]{0,20}",
+      addr1 in proptest::option::of(hex_address()),
+      addr2 in proptest::option::of(hex_address()),
+      creation1 in bytecode_bytes(),
+      creation2 in bytecode_bytes(),
+      deployed1 in bytecode_bytes(),
+      deployed2 in bytecode_bytes(),
+      source_id in proptest::option::of(any::<u32>()),
+    ) {
+      let mut state = ContractState::new(name.clone());
+      state.address = addr1.clone();
+      state.creation_bytecode = Some(ContractBytecode::from_bytes(creation1.clone()));
+      state.deployed_bytecode = Some(ContractBytecode::from_bytes(deployed1.clone()));
+      state.source_id = source_id;
+      state.opcodes = Some("PUSH1 0x00 STOP".to_string());
+      state.immutable_references = Some(BTreeMap::from([(
+        "imm".to_string(),
+        vec![ImmutableSlot { start: 4, length: 32 }],
+      )]));
+
+      let original = JsContract::from_state(state);
+      let snapshot_before = serde_json::to_value(original.to_json()).expect("serialize before");
+
+      let updated_addr = original.clone_with_address(addr2.clone());
+      let parsed_creation2 =
+        ContractBytecode::from_hex_string(&format!("0x{}", hex::encode(&creation2)))
+          .expect("parse creation2");
+      let updated_creation = updated_addr.clone_with_creation_bytecode(Some(parsed_creation2));
+      let parsed_deployed2 =
+        ContractBytecode::from_hex_string(&hex::encode(&deployed2)).expect("parse deployed2");
+      let updated_deployed = updated_creation.clone_with_deployed_bytecode(Some(parsed_deployed2));
+      let cleared = updated_deployed
+        .clone_with_address(None)
+        .clone_with_creation_bytecode(None)
+        .clone_with_deployed_bytecode(None);
+
+      // Original wrapper and all intermediate snapshots remain 100% immutable.
+      let snapshot_after = serde_json::to_value(original.to_json()).expect("serialize after");
+      prop_assert_eq!(snapshot_before, snapshot_after);
+      prop_assert_eq!(original.name(), name.clone());
+      prop_assert_eq!(original.address(), addr1);
+      prop_assert_eq!(
+        original.creation_bytecode().map(|b| b.bytes),
+        Some(creation1.clone())
+      );
+      prop_assert_eq!(
+        original.deployed_bytecode().map(|b| b.bytes),
+        Some(deployed1.clone())
+      );
+
+      // Final derived wrapper reflects every chained update while preserving unaffected fields.
+      prop_assert_eq!(updated_deployed.name(), name.clone());
+      prop_assert_eq!(updated_deployed.address(), addr2);
+      prop_assert_eq!(
+        updated_deployed.creation_bytecode().map(|b| b.bytes),
+        Some(creation2)
+      );
+      prop_assert_eq!(
+        updated_deployed.deployed_bytecode().map(|b| b.bytes),
+        Some(deployed2)
+      );
+      prop_assert_eq!(updated_deployed.opcodes(), Some("PUSH1 0x00 STOP".to_string()));
+      prop_assert_eq!(
+        updated_deployed.immutable_references().and_then(|m| m.get("imm").cloned()),
+        Some(vec![ImmutableSlot { start: 4, length: 32 }])
+      );
+
+      // Clearing fields leaves None on derived copy without disturbing updated_deployed.
+      prop_assert_eq!(cleared.address(), None);
+      prop_assert!(cleared.creation_bytecode().is_none());
+      prop_assert!(cleared.deployed_bytecode().is_none());
+      prop_assert!(updated_deployed.creation_bytecode().is_some());
+      prop_assert!(updated_deployed.deployed_bytecode().is_some());
+    }
+
+    #[test]
+    fn bytecode_hex_roundtrip_and_invalid_hex_rejection(
+      bytes in bytecode_bytes(),
+      use_prefix in any::<bool>(),
+      uppercase in any::<bool>(),
+      bad_char in prop_oneof![Just('g'), Just('z'), Just('G'), Just('!'), Just(' ')],
+    ) {
+      let bc = ContractBytecode::from_bytes(bytes.clone());
+      prop_assert_eq!(bc.len(), bytes.len());
+      prop_assert_eq!(bc.is_empty(), bytes.is_empty());
+
+      let mut encoded = hex::encode(&bytes);
+      if uppercase {
+        encoded = encoded.to_uppercase();
+      }
+      if use_prefix {
+        encoded = format!("0x{encoded}");
+      }
+
+      let decoded = ContractBytecode::from_hex_string(&encoded).expect("valid hex parses");
+      prop_assert_eq!(decoded.bytes(), bytes.as_slice());
+      prop_assert_eq!(decoded.to_hex(), format!("0x{}", hex::encode(&bytes)));
+
+      // Odd-length hex always fails cleanly without panicking.
+      let odd = format!("0x{}a", hex::encode(&bytes));
+      prop_assert!(ContractBytecode::from_hex_string(&odd).is_err());
+
+      // Non-hex characters always fail cleanly without panicking.
+      let bad = format!("0x{}{}0", hex::encode(&bytes), bad_char);
+      prop_assert!(ContractBytecode::from_hex_string(&bad).is_err());
+    }
+
+    #[test]
+    fn contract_state_json_roundtrip_preserves_fields_and_immutable_slots(
+      name in "[A-Za-z][A-Za-z0-9_]{0,16}",
+      address in proptest::option::of(hex_address()),
+      creation in bytecode_bytes(),
+      deployed in bytecode_bytes(),
+      source_id in proptest::option::of(any::<u32>()),
+      slots in prop::collection::vec((any::<u32>(), 1u32..64), 1..5),
+    ) {
+      let imm_slots: Vec<ImmutableSlot> = slots
+        .into_iter()
+        .map(|(start, length)| ImmutableSlot { start, length })
+        .collect();
+      let mut state = ContractState::new(name.clone());
+      state.address = address.clone();
+      state.creation_bytecode = Some(ContractBytecode::from_bytes(creation.clone()));
+      state.deployed_bytecode = Some(ContractBytecode::from_bytes(deployed.clone()));
+      state.source_path = Some(format!("contracts/{name}.sol"));
+      state.source_id = source_id;
+      state.immutable_references = Some(BTreeMap::from([("slot0".to_string(), imm_slots.clone())]));
+
+      let js_value = serde_json::to_value(contract_state_to_js(&state)).expect("to json value");
+      let roundtripped = contract_state_from_json_inner(&js_value).expect("from json value");
+
+      prop_assert_eq!(roundtripped.name, name);
+      prop_assert_eq!(roundtripped.address, address);
+      prop_assert_eq!(roundtripped.source_id, source_id);
+      prop_assert_eq!(
+        roundtripped.creation_bytecode.as_ref().map(ContractBytecode::bytes),
+        Some(creation.as_slice())
+      );
+      prop_assert_eq!(
+        roundtripped.deployed_bytecode.as_ref().map(ContractBytecode::bytes),
+        Some(deployed.as_slice())
+      );
+      prop_assert_eq!(
+        roundtripped
+          .immutable_references
+          .as_ref()
+          .and_then(|m| m.get("slot0")),
+        Some(&imm_slots)
+      );
+    }
   }
 }
