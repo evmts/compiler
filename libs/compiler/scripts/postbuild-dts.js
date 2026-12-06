@@ -398,6 +398,7 @@ function collectMemberDescriptors(node, sourceFile, sourceText) {
 			key,
 			relativeStart: relativeStart >= 0 ? relativeStart : 0,
 			indent,
+			hasComment: extractCommentInfo(sourceText, member) !== null,
 		})
 	}
 
@@ -464,6 +465,10 @@ function injectMemberComments(text, members, memberComments) {
 		}
 
 		const info = bucket.shift()
+
+		if (member.hasComment) {
+			continue
+		}
 
 		const commentText = formatComment(info.text, member.indent, info.indent)
 		const insertion = `${commentText}\n`
