@@ -1,5 +1,5 @@
 ---
-"@compiler/source": patch
+"@compiler/compiler": patch
 ---
 
 Initial release.

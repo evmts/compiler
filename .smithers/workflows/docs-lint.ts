@@ -7,7 +7,7 @@ const postBuildIdempotency = CiJob.make("post-build-idempotency", {
   steps: [
     {
       name: "install-deps",
-      run: "pnpm install --frozen-lockfile && (cd libs/compiler && pnpm install --frozen-lockfile --ignore-scripts)",
+      run: "pnpm install --frozen-lockfile --ignore-scripts",
       timeoutSeconds: 300,
     },
     {

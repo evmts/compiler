@@ -13,7 +13,6 @@ Rust + N-API bindings that expose Foundry's multi-language compiler (Solidity, Y
 2. **Install dependencies**
    ```bash
    pnpm install --frozen-lockfile
-   pnpm --dir libs/compiler install --frozen-lockfile
    ```
 3. **Build native bindings**
    ```bash
@@ -225,7 +224,7 @@ Useful sub-targets:
 
 ## Release Status
 
-`pnpm build:release` builds optimized native bindings for the current platform. Changesets currently versions the private root package, `@compiler/source`. A standalone npm release still needs the compiler package identity and version policy, a build for each supported platform, and an install test of the resulting tarballs.
+`pnpm build:release` builds optimized native bindings for the current platform. Changesets versions the workspace package in `libs/compiler` (`@compiler/compiler`, configured with `"access": "public"` and private root `@compiler/source` excluded). A standalone npm release still needs confirmation of the final npm package identity (`@compiler/compiler` vs `@evmts/compiler` vs `@tevm/compiler`), npm OIDC Trusted Publishing setup, a multi-platform N-API build/publish workflow, and an install test of the resulting tarballs.
 
 The `libs/compiler/build/llms.txt` bundle is regenerated automatically during `post-build` so AI assistants stay in sync with the public surface.
 

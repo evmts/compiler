@@ -7,7 +7,7 @@
 - **Workspace layout:** Use `pnpm nx graph --focus=compiler` to visualise dependencies. The only active project is `libs/compiler`, but tests depend on fixtures under `libs/compiler/test/fixtures`.
 - **Environment:** CI uses Node 22, pnpm 10.28.2, Bun 1.4.1, and Rust stable. Install solc 0.8.29 and 0.8.30 in the `svm` cache and put Vyper 0.4.3 on `PATH` before running the full suite.
 - **Common commands:**
-  - Install deps: `pnpm install --frozen-lockfile` and `pnpm --dir libs/compiler install --frozen-lockfile`
+  - Install deps: `pnpm install --frozen-lockfile`
   - Build bindings: `pnpm nx run compiler:build`
   - Post-build (copies `.d.ts`, type-checks, regenerates docs): `pnpm nx run compiler:post-build`
   - Test suites: `pnpm nx run compiler:test`, or the targeted variants `:test:rust`, `:test:js`, `:test:typecheck`, `:test:e2e`

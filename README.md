@@ -43,9 +43,8 @@ if (output.hasCompilerErrors()) {
 The active Nx package lives in [`libs/compiler/`](libs/compiler/).
 
 ```bash
-# Install workspace + package dependencies
+# Install workspace dependencies
 pnpm install --frozen-lockfile
-pnpm --dir libs/compiler install --frozen-lockfile
 
 # Build native N-API bindings and curated TypeScript declarations
 pnpm nx run compiler:build

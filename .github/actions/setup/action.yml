@@ -1,21 +1,16 @@
 name: Setup JavaScript dependencies
-description: Install Node.js, pnpm, and the locked project dependencies.
+description: Install Node.js, pnpm, and the locked workspace dependencies.
 runs:
   using: composite
   steps:
     - uses: pnpm/action-setup@v6
 
-    - uses: actions/setup-node@v6
+    - uses: actions/setup-node@v7
       with:
         node-version: 22
         cache: pnpm
-        cache-dependency-path: '**/pnpm-lock.yaml'
+        cache-dependency-path: pnpm-lock.yaml
 
-    - name: Install dependencies
+    - name: Install workspace dependencies
       run: pnpm install --frozen-lockfile
-      shell: bash
-
-    - name: Install compiler dependencies
-      run: pnpm install --frozen-lockfile
-      working-directory: libs/compiler
       shell: bash

@@ -15,9 +15,6 @@
     "test": "nx run-many -t test"
   },
   "private": true,
-  "pnpm": {
-    "onlyBuiltDependencies": ["nx"]
-  },
   "devDependencies": {
     "@biomejs/biome": "^2.2.6",
     "@changesets/cli": "^2.29.7",
