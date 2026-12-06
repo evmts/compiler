@@ -1,0 +1,18 @@
+{
+  "ids": {
+    "source": "9863113a5706197ebe2119677ad2e248a9dabad66c92e06c1fc7fa266b85eccb",
+    "proof": "278a948839001c108cbd3fab147b0f6b4e838d6f99952a1f5cb4b81cedda3d6b"
+  },
+  "snapshot": {
+    "source": "08aee54d8ee58864059a4c243ced65d9656bc380595fa67b22f166c2cc12eb74",
+    "proof": "842907562fe47c0691405fabe8ff627e211c3c6cdf8588168dfce923dbdd54cb"
+  },
+  "hooks": {
+    "source": "646cf372ee5bbb8defdb999257da8ca0a850e6300cf1261109b68d6276d638e7",
+    "proof": "ee5c1717fc222cf14ed639766fbe5762445e4187e8217c4d3bc471aba9c2a620"
+  },
+  "paths": {
+    "source": "6adcea8b10c8ae22668edcb0804d4b53395c7df3ba50760561aaf688e23c2394",
+    "proof": "c8982bf9d3292c73f59eb7326efadbdc877eff48b64a424a243f4f78ccb4ab3a"
+  }
+}

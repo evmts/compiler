@@ -1,0 +1,4 @@
+name = "compilerSpec"
+defaultTargets = ["CompilerSpec"]
+[[lean_lib]]
+name = "CompilerSpec"

@@ -1,0 +1,7 @@
+verification:
+  title: Compiler verification
+  run: bash .agents/uphill/metrics.sh
+  audit-drift:
+    description: Review Rust module changes against MEMORY.md.
+  model-drift:
+    description: Keep source and proof pins aligned.

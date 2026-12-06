@@ -689,3 +689,25 @@ mod proptests {
     }
   }
 }
+
+#[cfg(test)]
+mod snapshot_properties {
+  use super::*;
+  use proptest::prelude::*;
+
+  proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2048))]
+    #[test]
+    fn snapshot_prefix_and_fresh_suffix(saved in 0usize..64, size in 0usize..96) {
+      let snapshot: Vec<_> = (0..saved as i64).map(|i| 100 - i).collect();
+      let mut tree = json!(vec![json!({"nodeType": "Identifier", "id": -1}); size]);
+      let mut high = 100;
+      apply_id_snapshot(&mut tree, &snapshot, &mut high);
+      for i in 0..size {
+        let expected = if i < saved { 100 - i as i64 } else { 101 + (i - saved) as i64 };
+        prop_assert_eq!(tree[i]["id"].as_i64(), Some(expected));
+      }
+      prop_assert_eq!(high, 100 + size.saturating_sub(saved) as i64);
+    }
+  }
+}

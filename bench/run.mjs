@@ -32,29 +32,35 @@ function percentile(sorted, p) {
 	return sorted[idx]
 }
 
-function measure(name, warmupRuns, sampleRuns, fn) {
+function register(name, warmupRuns, sampleRuns, fn) {
+	const expected = fn()
+	const run = () => assert.deepEqual(fn(), expected)
+
 	for (let w = 0; w < warmupRuns; w++) {
-		fn()
+		run()
 	}
 	const samplesMs = []
-	let totalMs = 0
-	for (let i = 0; i < sampleRuns; i++) {
+	return { sampleRuns, sample, report }
+	function sample() {
 		const started = performance.now()
-		fn()
+		run()
 		const elapsed = performance.now() - started
-		totalMs += elapsed
 		samplesMs.push(elapsed)
 	}
-	samplesMs.sort((a, b) => a - b)
-	return {
-		name,
-		warmupRuns,
-		sampleRuns,
-		meanMs: totalMs / sampleRuns,
-		p50Ms: percentile(samplesMs, 50),
-		p95Ms: percentile(samplesMs, 95),
-		p99Ms: percentile(samplesMs, 99),
-		opsPerSec: totalMs > 0 ? (sampleRuns * 1000) / totalMs : 0,
+	function report() {
+		const totalMs = samplesMs.reduce((a, b) => a + b, 0)
+		samplesMs.sort((a, b) => a - b)
+		return {
+			name,
+			warmupRuns,
+			sampleRuns,
+			meanMs: totalMs / sampleRuns,
+			iqrMs: percentile(samplesMs, 75) - percentile(samplesMs, 25),
+			p50Ms: percentile(samplesMs, 50),
+			p95Ms: percentile(samplesMs, 95),
+			p99Ms: percentile(samplesMs, 99),
+			opsPerSec: totalMs > 0 ? (sampleRuns * 1000) / totalMs : 0,
+		}
 	}
 }
 
@@ -69,19 +75,19 @@ function compileAndCheck(compiler) {
 
 const root = mkdtempSync(join(tmpdir(), 'tevm-compiler-bench-'))
 try {
-	const uncached = Compiler.fromRoot(root, { cacheEnabled: false, solcVersion: SOLC_VERSION })
-	const cached = Compiler.fromRoot(root, { cacheEnabled: true, solcVersion: SOLC_VERSION })
+	const uncached = Compiler.fromRoot(root, { cacheEnabled: false, solcVersion: SOLC_VERSION, solcSettings: { metadata: { bytecodeHash: 'none' } } })
+	const cached = Compiler.fromRoot(root, { cacheEnabled: true, solcVersion: SOLC_VERSION, solcSettings: { metadata: { bytecodeHash: 'none' } } })
 	const expectedUncached = compileAndCheck(uncached)
-	const expectedCached = compileAndCheck(cached)
+	assert.deepEqual(compileAndCheck(cached), expectedUncached)
 
-	const results = [
-		measure('Solidity compile (2 files, uncached)', smoke ? 1 : 3, smoke ? 4 : 12, () => {
+	const workloads = [
+		register('Solidity compile (2 files, uncached)', smoke ? 1 : 3, smoke ? 4 : 12, () => {
 			assert.deepEqual(compileAndCheck(uncached), expectedUncached)
 		}),
-		measure('Solidity compile (2 files, warm cache)', smoke ? 2 : 5, smoke ? 8 : 30, () => {
-			assert.deepEqual(compileAndCheck(cached), expectedCached)
+		register('Solidity compile (2 files, warm cache)', smoke ? 2 : 5, smoke ? 8 : 30, () => {
+			assert.deepEqual(compileAndCheck(cached), expectedUncached)
 		}),
-		measure('AST stitch (Safe + Replace + validate)', smoke ? 1 : 3, smoke ? 4 : 12, () => {
+		register('AST stitch (Safe + Replace + validate)', smoke ? 1 : 3, smoke ? 4 : 12, () => {
 			const ast = new Ast({ solcVersion: SOLC_VERSION })
 				.fromSource(inlineSource)
 				.injectShadow(functionFragment)
@@ -89,8 +95,9 @@ try {
 				.validate()
 			const unit = ast.sourceUnit()
 			assert.ok(Array.isArray(unit.nodes) && unit.nodes.length > 0)
+			return unit
 		}),
-		measure('AST instrument (edge hooks + validate)', smoke ? 1 : 3, smoke ? 4 : 12, () => {
+		register('AST instrument (edge hooks + validate)', smoke ? 1 : 3, smoke ? 4 : 12, () => {
 			const ast = new Ast({ solcVersion: SOLC_VERSION })
 				.fromSource(inlineSource)
 				.injectShadowAtEdges('get()', {
@@ -100,15 +107,23 @@ try {
 				.validate()
 			const unit = ast.sourceUnit()
 			assert.ok(Array.isArray(unit.nodes) && unit.nodes.length > 0)
+			return unit
 		}),
 	]
 
+	for (let i = 0; i < Math.max(...workloads.map((w) => w.sampleRuns)); i++) {
+		for (const w of i % 2 ? [...workloads].reverse() : workloads) {
+			if (i < w.sampleRuns) w.sample()
+		}
+	}
+	const results = workloads.map((w) => w.report())
 	if (jsonOut) {
 		console.log(JSON.stringify({ smoke, solcVersion: SOLC_VERSION, results }, null, 2))
 	} else {
 		console.log(`@tevm/compiler benchmark suite (solc=${SOLC_VERSION}, mode=${smoke ? 'smoke' : 'full'})`)
 		console.log(
 			'workload'.padEnd(42) +
+				'IQR (ms)'.padStart(12) +
 				'p50 (ms)'.padStart(12) +
 				'p95 (ms)'.padStart(12) +
 				'p99 (ms)'.padStart(12) +
@@ -119,6 +134,7 @@ try {
 		for (const r of results) {
 			console.log(
 				r.name.padEnd(42) +
+					r.iqrMs.toFixed(2).padStart(12) +
 					r.p50Ms.toFixed(2).padStart(12) +
 					r.p95Ms.toFixed(2).padStart(12) +
 					r.p99Ms.toFixed(2).padStart(12) +

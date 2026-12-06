@@ -1,0 +1,18 @@
+name: fuzz
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: dtolnay/rust-toolchain@stable
+      - run: bash -e scripts/install-solc.sh
+      - run: cargo test --locked snapshot_properties
+      - run: pnpm run test:fuzz
+      - run: pnpm nx run compiler:build
+      - run: node scripts/fuzz.mjs

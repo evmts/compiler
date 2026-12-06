@@ -80,3 +80,18 @@ node bench/run.mjs --smoke
 ## License
 
 [MIT](LICENSE)
+
+## Verification and performance
+
+| Gate | Reproduce | Scope |
+| --- | --- | --- |
+| Formal and memory audit | `bash scripts/verify.sh` | 4 Lean theorems and 4 Z3 models, source pins, drift injection and 27-module [memory review](MEMORY.md) |
+| Rust properties | `cargo test --locked` | Tree renumbering, replacement snapshots, instrumentation and contract values |
+| Solidity differential | `node scripts/fuzz.mjs` | Seeded valid and malformed inputs through cached and uncached native builds |
+| Benchmarks | `node bench/run.mjs --json` | Interleaved compile, stitch and instrumentation with output equality, percentiles and IQR |
+
+Build the native binding before running Node workloads. Formal models cover
+selected algorithms under their stated assumptions. Source pins trigger review
+when implementations change and do not prove model equivalence.
+
+Cache comparisons disable the Solidity metadata hash because virtual source paths differ. The entire resulting deployed bytecode must match.
