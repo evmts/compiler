@@ -38,6 +38,8 @@ if (output.hasCompilerErrors()) {
 }
 ```
 
+**Not on npm yet.** This package is `@compiler/compiler` 0.0.0 in [`libs/compiler/`](libs/compiler/) and has not been published; its npm name is not final. `npm install @tevm/compiler` installs `1.0.0-next.148`, a different library from `evmts/tevm-monorepo` (`bundler-packages/compiler`) that exports `resolveArtifacts` and `resolveArtifactsSync` and has no `Compiler` class. Check with `npm view @tevm/compiler repository.directory`. To run the example above, build this checkout (see [Development](#development)) and import `libs/compiler/build/index.js` in place of `@tevm/compiler`.
+
 ## Development
 
 The active Nx package lives in [`libs/compiler/`](libs/compiler/).
@@ -76,6 +78,14 @@ node bench/run.mjs --smoke
 - [`libs/compiler/README.md`](libs/compiler/README.md) — full API reference, toolchain prerequisites (`solc`/`svm`, `vyper`), and troubleshooting
 - [`libs/compiler/test/integrations.spec.ts`](libs/compiler/test/integrations.spec.ts) — end-to-end compilation examples
 - [`libs/compiler/build/llms.txt`](libs/compiler/build/llms.txt) — LLM-ready bundle of docs, types, and specs
+
+## Coding agents
+
+```bash
+npx skills add evmts/compiler --skill tevm-compiler
+```
+
+[`skills/tevm-compiler/SKILL.md`](skills/tevm-compiler/SKILL.md) tells an agent which package it has, how to build the checkout, and what needs solc, Vyper or the network. Its example, [`libs/compiler/examples/skill/contract-snapshot.mjs`](libs/compiler/examples/skill/contract-snapshot.mjs), runs offline. `libs/compiler/test/skill.test.ts` runs it and checks every export and method the skill names against the built binding. The library has no MCP server.
 
 ## License
 
