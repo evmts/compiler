@@ -20,6 +20,14 @@ const examples = readdirSync(new URL(exampleDir, root))
 const blocks = [...skill.matchAll(/```js\n([\s\S]*?)```/g)].map((match) => match[1])
 const prose = skill.replace(/```[\s\S]*?```/g, '')
 const exported = binding as unknown as Record<string, unknown>
+// nx and GitHub Actions set FORCE_COLOR, and node then colours what console.log
+// prints for objects, numbers and null. Node also warns on stderr when NO_COLOR
+// is set beside FORCE_COLOR, so the examples run with FORCE_COLOR=0 alone.
+const plainEnv = Object.fromEntries(
+	Object.entries({ ...process.env, FORCE_COLOR: '0' }).filter(
+		([key]) => key !== 'NO_COLOR' && key !== 'NODE_DISABLE_COLORS',
+	),
+)
 
 describe('skills/tevm-compiler/SKILL.md', () => {
 	test('frontmatter names the skill and says when to use it', () => {
@@ -46,6 +54,7 @@ describe('skills/tevm-compiler/SKILL.md', () => {
 			expect(expected.length).toBeGreaterThan(0)
 			const run = Bun.spawnSync({
 				cmd: ['node', fileURLToPath(new URL(exampleDir + name, root))],
+				env: plainEnv,
 				stdout: 'pipe',
 				stderr: 'pipe',
 			})
