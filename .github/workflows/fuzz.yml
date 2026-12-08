@@ -12,6 +12,7 @@ jobs:
       - uses: ./.github/actions/setup
       - uses: dtolnay/rust-toolchain@stable
       - run: bash -e scripts/install-solc.sh
+      - run: bash -e scripts/install-vyper.sh
       - run: cargo test --locked snapshot_properties
       - run: pnpm run test:fuzz
       - run: pnpm nx run compiler:build
