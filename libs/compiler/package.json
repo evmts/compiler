@@ -15,7 +15,7 @@
 		"build:copy-types": "cp src/types/*.d.ts build/",
 		"build:dts": "node ./scripts/postbuild-dts.js",
 		"build:docs": "node ./scripts/postbuild-generate-docs.js",
-		"build:typecheck": "tsc build/*.d.ts --noEmit --types node",
+		"build:typecheck": "tsc --ignoreConfig build/*.d.ts --noEmit --types node",
 		"test:typecheck": "tsc --project tsconfig.json --noEmit --skipLibCheck"
 	},
 	"main": "./build/index.js",
