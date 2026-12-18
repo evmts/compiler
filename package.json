@@ -2,7 +2,7 @@
   "name": "@compiler/source",
   "version": "0.0.0",
   "license": "MIT",
-  "packageManager": "pnpm@10.28.2",
+  "packageManager": "pnpm@12.30.1",
   "scripts": {
     "all": "nx run-many -t lint format test build post-build",
     "bench": "nx run compiler:bench",
@@ -17,14 +17,14 @@
   },
   "private": true,
   "devDependencies": {
-    "@biomejs/biome": "^2.2.6",
-    "@changesets/cli": "^2.29.7",
-    "@monodon/rust": "2.3.0",
-    "@napi-rs/cli": "3.0.0-alpha.63",
-    "@napi-rs/wasm-runtime": "^0.2.4",
-    "@nx/workspace": "21.6.4",
-    "emnapi": "^1.1.0",
-    "nx": "21.6.4",
-    "typescript": "^5.9.3"
+    "@biomejs/biome": "^2.6.11",
+    "@changesets/cli": "^3.2.0",
+    "@monodon/rust": "3.0.0",
+    "@napi-rs/cli": "3.12.0",
+    "@napi-rs/wasm-runtime": "^1.3.0",
+    "@nx/workspace": "24.1.1",
+    "emnapi": "^1.11.3",
+    "nx": "24.1.1",
+    "typescript": "^7.1.2"
   }
 }
