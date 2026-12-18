@@ -25,6 +25,6 @@
     "@nx/workspace": "24.1.1",
     "emnapi": "^1.11.3",
     "nx": "24.1.1",
-    "typescript": "^7.1.2"
+    "typescript": "6.0.3"
   }
 }
