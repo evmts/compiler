@@ -31,20 +31,34 @@ describe('Integrations', () => {
 			settings: { compilationTarget: { [sourceName]: 'Counter' }, optimizer: { enabled: false, runs: 200 } },
 		}
 		let whatsabiResult: whatsabi.loaders.ContractResult
+		let sources: whatsabi.loaders.ContractSources | undefined
 		beforeAll(async () => {
-			const fetch = spyOn(globalThis, 'fetch').mockResolvedValue(
-				Response.json({
-					files: [
-						{ name: 'metadata.json', content: JSON.stringify(metadata) },
-						{ name: sourceName, path: sourceName, content: source },
-					],
-				}),
-			)
+			const endpoint = `https://sourcify.dev/server/v2/contract/1/${address}`
+			const fetch = spyOn(globalThis, 'fetch')
+				.mockResolvedValueOnce(
+					Response.json({
+						match: 'exact_match',
+						abi: metadata.output.abi,
+						compilation: {
+							name: metadata.settings.compilationTarget[sourceName],
+							compilerVersion: metadata.compiler.version,
+							compilerSettings: metadata.settings,
+						},
+						metadata,
+					}),
+				)
+				.mockResolvedValueOnce(Response.json({ sources: { [sourceName]: { content: source } } }))
+				.mockRejectedValue(new Error('Unexpected Sourcify request'))
 			try {
 				const loader = new whatsabi.loaders.MultiABILoader([new whatsabi.loaders.SourcifyABILoader({ chainId: 1 })])
 				whatsabiResult = await loader.getContract(address)
 				expect(whatsabiResult.ok).toBe(true)
-				expect(fetch.mock.calls.map(([url]) => url)).toEqual([`https://sourcify.dev/server/files/1/${address}`])
+				expect(fetch.mock.calls).toHaveLength(1)
+				sources = await whatsabiResult.getSources?.()
+				expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+					`${endpoint}?fields=abi%2Ccompilation%2Cmetadata`,
+					`${endpoint}?fields=sources`,
+				])
 			} finally {
 				fetch.mockRestore()
 			}
@@ -60,14 +74,14 @@ describe('Integrations', () => {
 		})
 
 		test('Create an Ast instance out of a verified contract', async () => {
-			const solcSettings = whatsabiResult.loaderResult.settings
+			const solcSettings = whatsabiResult.loaderResult.compilation.compilerSettings
 			const compilerVersion = whatsabiResult.compilerVersion?.split('+')[0]
 			if (compilerVersion && !Compiler.isSolcVersionInstalled(compilerVersion)) {
 				await Compiler.installSolcVersion(compilerVersion)
 			}
 
 			const ast = new Ast({
-				solcLanguage: whatsabiResult.loaderResult.language === 'Solidity' ? 'solidity' : 'yul',
+				solcLanguage: whatsabiResult.loaderResult.metadata.language === 'Solidity' ? 'solidity' : 'yul',
 				solcVersion: compilerVersion,
 				solcSettings: {
 					evmVersion: solcSettings.evmVersion,
@@ -77,7 +91,6 @@ describe('Integrations', () => {
 				},
 				instrumentedContract: whatsabiResult.name ?? undefined,
 			})
-			const sources = await whatsabiResult.getSources?.()
 			const verifiedSource = sources?.find((file) => file.path === sourceName)
 			if (!verifiedSource) throw new Error(`Missing ${sourceName} in the Sourcify response`)
 			ast.fromSource(verifiedSource.content)

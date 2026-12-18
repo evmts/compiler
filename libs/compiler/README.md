@@ -11,15 +11,18 @@ Rust + N-API bindings that expose Foundry's multi-language compiler (Solidity, Y
    - Install `solc` 0.8.29 and 0.8.30 with `svm install 0.8.29` and `svm install 0.8.30`. Once the bindings are built, `Compiler.installSolcVersion(version)` also installs them.
    - Install `vyper` 0.4.3 on your `PATH` for the full suite. The Solidity and Yul APIs can run without it.
 2. **Install dependencies**
+
    ```bash
    pnpm install --frozen-lockfile
    ```
 3. **Build native bindings**
+
    ```bash
    pnpm nx run compiler:build
    pnpm nx run compiler:post-build   # copies curated .d.ts files, type-checks, regenerates build/llms.txt
    ```
 4. **Run the full test matrix**
+
    ```bash
    pnpm all                        # lint, format check, build, and test
    pnpm bench                      # uncached and warm-cache compilation timings
@@ -39,13 +42,13 @@ import { Compiler } from '@tevm/compiler'
 await Compiler.installSolcVersion('0.8.30')
 
 const compiler = new Compiler({
-  solcVersion: '0.8.30',
-  cacheEnabled: false,
-  solcSettings: { optimizer: { enabled: true, runs: 200 } },
+	solcVersion: '0.8.30',
+	cacheEnabled: false,
+	solcSettings: { optimizer: { enabled: true, runs: 200 } },
 })
 
 const output = compiler.compileSources({
-  'Example.sol': `
+	'Example.sol': `
     // SPDX-License-Identifier: MIT
     pragma solidity ^0.8.20;
 
@@ -56,9 +59,9 @@ const output = compiler.compileSources({
 })
 
 if (output.hasCompilerErrors()) {
-  console.error(output.diagnostics)
+	console.error(output.diagnostics)
 } else {
-  console.log(output.artifacts['Example.sol'].contracts.Example.toJson())
+	console.log(output.artifacts['Example.sol'].contracts.Example.toJson())
 }
 ```
 
@@ -67,70 +70,70 @@ With caching enabled, synthetic projects store inline inputs under `.tevm/virtua
 ### Target existing projects
 
 ```ts
-import { Compiler } from "@tevm/compiler";
-import { join } from "node:path";
+import { Compiler } from '@tevm/compiler'
+import { join } from 'node:path'
 
 // Reuse foundry.toml configuration, remappings, and cache directories.
-const foundryRoot = join(process.cwd(), "projects", "foundry-sample");
+const foundryRoot = join(process.cwd(), 'projects', 'foundry-sample')
 const foundryCompiler = Compiler.fromFoundryRoot(foundryRoot, {
-  solcVersion: "0.8.30",
-});
+	solcVersion: '0.8.30',
+})
 
 // Compile everything the project declares in its remappings/sources
-const projectSnapshot = foundryCompiler.compileProject();
+const projectSnapshot = foundryCompiler.compileProject()
 // Narrow to a single contract that will be resolved with the project graph
-const counterSnapshot = foundryCompiler.compileContract("Counter");
+const counterSnapshot = foundryCompiler.compileContract('Counter')
 
 // Hardhat projects automatically normalise cache + build-info placement
-const hardhatRoot = join(process.cwd(), "projects", "hardhat-sample");
-const hardhatCompiler = Compiler.fromHardhatRoot(hardhatRoot);
+const hardhatRoot = join(process.cwd(), 'projects', 'hardhat-sample')
+const hardhatCompiler = Compiler.fromHardhatRoot(hardhatRoot)
 const compiledHardhat = hardhatCompiler.compileSources({
-  "Inline.sol": "contract Inline { function value() public {} }",
-});
+	'Inline.sol': 'contract Inline { function value() public {} }',
+})
 
 // Work inside an arbitrary directory while still persisting .tevm artifacts.
-const syntheticRoot = join(process.cwd(), "tmp", "inline-only");
-const syntheticCompiler = Compiler.fromRoot(syntheticRoot);
+const syntheticRoot = join(process.cwd(), 'tmp', 'inline-only')
+const syntheticCompiler = Compiler.fromRoot(syntheticRoot)
 // or `new Compiler()` which will use the current workspace as root
-const inlineSnapshot = syntheticCompiler.compileSource("contract Foo { }");
+const inlineSnapshot = syntheticCompiler.compileSource('contract Foo { }')
 ```
 
 ### Manipulate ASTs for shadowing contracts
 
 ```ts
-import { Ast, Compiler } from "@tevm/compiler";
+import { Ast, Compiler } from '@tevm/compiler'
 
-await Compiler.installSolcVersion("0.8.30");
+await Compiler.installSolcVersion('0.8.30')
 
 const ast = new Ast({
-  solcVersion: "0.8.30",
-  instrumentedContract: "Example", // this is not necessary if there is only one contract
+	solcVersion: '0.8.30',
+	instrumentedContract: 'Example', // this is not necessary if there is only one contract
 })
-  .fromSource("contract Example { uint256 private value; }")
-  .injectShadow("function getValue() public returns (uint256) { return value; }") // any inline Solidity (contract body)
-  .exposeInternalFunctions() // promote private/internal functions
-  .exposeInternalVariables() // promote private/internal variables
-  .validate(); // optional: recompiles to ensure the AST is sound
+	.fromSource('contract Example { uint256 private value; }')
+	.injectShadow('function getValue() public returns (uint256) { return value; }') // any inline Solidity (contract body)
+	.exposeInternalFunctions() // promote private/internal functions
+	.exposeInternalVariables() // promote private/internal variables
+	.validate() // optional: recompiles to ensure the AST is sound
 
-const stitched = ast.sourceUnit(); // SourceUnit ready for compilation
+const stitched = ast.sourceUnit() // SourceUnit ready for compilation
 
 // Compile the instrumented AST (this will reuse the cached output from validate() if not invalidated)
-const compiled = ast.compile();
+const compiled = ast.compile()
 // which is exactly the same as:
-const compiler = new Compiler({ solcVersion: "0.8.30" });
-const output = compiler.compileSources({ "Example.sol": stitched });
+const compiler = new Compiler({ solcVersion: '0.8.30' })
+const output = compiler.compileSources({ 'Example.sol': stitched })
 // The compilation output returns ast classes as well
-const compiledAst = output.artifacts["Example.sol"].ast;
+const compiledAst = output.artifacts['Example.sol'].ast
 ```
 
 When a fragment redefines existing members you can switch the conflict strategy to replace the matching node while still appending the rest:
 
 ```ts
 ast.injectShadow(
-  "function getValue() public view returns (uint256) { return value + 1; }",
-  // 'safe' is the default strategy (will fail to compile if conflicting members are found)
-  // 'replace' will overwrite the existing members when conflicting
-  { resolveConflictStrategy: 'replace' },
+	'function getValue() public view returns (uint256) { return value + 1; }',
+	// 'safe' is the default strategy (will fail to compile if conflicting members are found)
+	// 'replace' will overwrite the existing members when conflicting
+	{ resolveConflictStrategy: 'replace' },
 )
 ```
 
@@ -138,29 +141,30 @@ For quick instrumentation (e.g. invariants, guards), `injectShadowAtEdges` injec
 
 ```ts
 // Inject invariants before and after an existing function body.
-new Ast({ solcVersion: "0.8.30", instrumentedContract: "Token" })
-  .fromSource(readFileSync("Token.sol", "utf8"))
-  .injectShadowAtEdges("mint(address, uint256)", { // signature can be important if there are overloads
-    before: "uint256 __totalSupplyBefore = totalSupply();",
-    after: "require(totalSupply() == __totalSupplyBefore + amount);",
-  })
-  .validate();
+new Ast({ solcVersion: '0.8.30', instrumentedContract: 'Token' })
+	.fromSource(readFileSync('Token.sol', 'utf8'))
+	.injectShadowAtEdges('mint(address, uint256)', {
+		// signature can be important if there are overloads
+		before: 'uint256 __totalSupplyBefore = totalSupply();',
+		after: 'require(totalSupply() == __totalSupplyBefore + amount);',
+	})
+	.validate()
 ```
 
 ```ts
 // Emit a shadow event inside a function
-new Ast({ solcVersion: "0.8.30", instrumentedContract: "Token" })
-  .fromSource(readFileSync("Token.sol", "utf8"))
-  .injectShadow(`
+new Ast({ solcVersion: '0.8.30', instrumentedContract: 'Token' })
+	.fromSource(readFileSync('Token.sol', 'utf8'))
+	.injectShadow(`
     event BalanceChangeTrace(address account, uint256 balanceAfter);
   `)
-  .injectShadowAtEdges("transfer", {
-    after: [
-        "emit BalanceChangeTrace(msg.sender, balanceOf(msg.sender));",
-        "emit BalanceChangeTrace(to, balanceOf(to));",
-    ],
-  })
-  .validate();
+	.injectShadowAtEdges('transfer', {
+		after: [
+			'emit BalanceChangeTrace(msg.sender, balanceOf(msg.sender));',
+			'emit BalanceChangeTrace(to, balanceOf(to));',
+		],
+	})
+	.validate()
 ```
 
 AST helpers only support Solidity targets; requests for other languages throw with actionable guidance. Node IDs remain unique after fragment injection, making the resulting tree safe to feed back into the compiler.
@@ -168,17 +172,16 @@ AST helpers only support Solidity targets; requests for other languages throw wi
 ### Contract snapshots
 
 ```ts
-import { Contract } from "@tevm/compiler";
+import { Contract } from '@tevm/compiler'
 
-const counter = Contract
-  .fromSolcContractOutput("Counter", artifact)
-  .withAddress("0xabc...")
-  .withDeployedBytecode("0x6000...");
+const counter = Contract.fromSolcContractOutput('Counter', artifact)
+	.withAddress('0xabc...')
+	.withDeployedBytecode('0x6000...')
 
 // address and deployedBytecode are typed
-console.log(counter.address);
-console.log(counter.deployedBytecode.hex);
-console.log(counter.toJson()); // normalised contract state
+console.log(counter.address)
+console.log(counter.deployedBytecode.hex)
+console.log(counter.toJson()) // normalised contract state
 ```
 
 `CompileOutput` instances expose `.artifacts`, `.artifact`, `.errors`, `.diagnostics`, `.hasCompilerErrors()`, and `.toJson()` so downstream tools can safely persist or transport build metadata.
