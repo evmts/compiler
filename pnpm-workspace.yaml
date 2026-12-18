@@ -12,3 +12,6 @@ overrides:
   viem: 2.46.0
   # The published Tevm client imports Eof, which is absent from EVM 10.2.
   "@ethereumjs/evm": 10.1.3
+
+patchedDependencies:
+  "@changesets/format@0.1.3": patches/@changesets__format@0.1.3.patch
