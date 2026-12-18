@@ -10,3 +10,5 @@ allowBuilds:
 # upgraded to a release targeting viem ^2.58.
 overrides:
   viem: 2.46.0
+  # The published Tevm client imports Eof, which is absent from EVM 10.2.
+  "@ethereumjs/evm": 10.1.3
