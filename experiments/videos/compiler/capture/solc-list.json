@@ -1,0 +1,10 @@
+{
+  "builds": [
+    { "version": "0.8.29", "build": "commit.ab55807c", "longVersion": "0.8.29+commit.ab55807c", "path": "solc-linux-amd64-v0.8.29+commit.ab55807c", "sha256": "0x18d418a40dc04d17656b1b5c8a7b35cfbab8942b51f38d005d5b59e8aa6637e0" },
+    { "version": "0.8.30", "build": "commit.73712a01", "longVersion": "0.8.30+commit.73712a01", "path": "solc-linux-amd64-v0.8.30+commit.73712a01", "sha256": "0xf3e987dc6ecebd4bd350c48edcbc320b46cf9e3109bd3fc3d88f1acaf4c428f7" }
+  ],
+  "releases": {
+    "0.8.30": "solc-linux-amd64-v0.8.30+commit.73712a01",
+    "0.8.29": "solc-linux-amd64-v0.8.29+commit.ab55807c"
+  }
+}

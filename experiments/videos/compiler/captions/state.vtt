@@ -1,0 +1,61 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:06.500
+This is where evmts/compiler stands on the 25th of December, 2026.
+
+2
+00:00:06.500 --> 00:00:11.917
+It lets JavaScript programs use Foundry's compiler tools for Ethereum contracts.
+
+3
+00:00:11.917 --> 00:00:16.000
+The middle layer is written in Rust and calls solc or Vyper.
+
+4
+00:00:16.000 --> 00:00:20.875
+There is no published package. Two possible names return nothing on npm.
+
+5
+00:00:20.875 --> 00:00:27.500
+The third name is taken by an older, different library, so installing it gives you the wrong code.
+
+6
+00:00:27.500 --> 00:00:33.833
+Anyone who builds the repository can already compile loose files and whole projects.
+
+7
+00:00:33.833 --> 00:00:37.000
+It can also add code to a parsed contract.
+
+8
+00:00:37.000 --> 00:00:41.167
+The default Solidity version is 0.8.30, from May 2025.
+
+9
+00:00:41.167 --> 00:00:48.500
+Ten more releases have followed, including 0.9.0 this month. You can choose a version yourself.
+
+10
+00:00:48.500 --> 00:00:54.000
+Published alternatives are active. All three of these shipped a release in December.
+
+11
+00:00:54.000 --> 00:00:59.000
+They overlap with this project only in part. We did not compare their speed.
+
+12
+00:00:59.000 --> 00:01:05.500
+We could not get downloads, stars, issues or named users, so this video gives no adoption figure.
+
+13
+00:01:05.500 --> 00:01:09.500
+The repository itself shows 98 commits and 16 pull requests.
+
+14
+00:01:09.500 --> 00:01:13.333
+We built it from source, and all 104 Rust tests passed.
+
+15
+00:01:13.333 --> 00:01:20.000
+What remains is release work: a name, publishing, builds for each platform and an install test.

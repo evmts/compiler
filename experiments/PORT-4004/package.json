@@ -1,0 +1,13 @@
+{
+	"name": "port-4004-delta-compiler",
+	"private": true,
+	"type": "module",
+	"description": "Experiment: semantic delta compilation for Solidity on top of an unmodified solc",
+	"scripts": {
+		"demo": "node demo.mjs",
+		"test": "node --test test/engine.test.mjs"
+	},
+	"dependencies": {
+		"@noble/hashes": "2.5.0"
+	}
+}
