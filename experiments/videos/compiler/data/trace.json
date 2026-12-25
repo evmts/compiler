@@ -1,0 +1,230 @@
+{
+	"source": "contract Counter { uint256 private value; }",
+	"fragment": "function readValue() external view returns (uint256) { return value; }",
+	"brokenFragment": "function readValue() external view returns (uint256) { return missing; }",
+	"before": [
+		[
+			4,
+			"SourceUnit"
+		],
+		[
+			3,
+			"ContractDefinition"
+		],
+		[
+			2,
+			"VariableDeclaration"
+		],
+		[
+			1,
+			"ElementaryTypeName"
+		]
+	],
+	"fragmentNodes": [
+		[
+			11,
+			"SourceUnit"
+		],
+		[
+			1,
+			"PragmaDirective"
+		],
+		[
+			10,
+			"ContractDefinition"
+		],
+		[
+			9,
+			"FunctionDefinition"
+		],
+		[
+			8,
+			"Block"
+		],
+		[
+			7,
+			"Return"
+		],
+		[
+			6,
+			"Identifier"
+		],
+		[
+			2,
+			"ParameterList"
+		],
+		[
+			5,
+			"ParameterList"
+		],
+		[
+			4,
+			"VariableDeclaration"
+		],
+		[
+			3,
+			"ElementaryTypeName"
+		]
+	],
+	"after": [
+		[
+			4,
+			"SourceUnit"
+		],
+		[
+			3,
+			"ContractDefinition"
+		],
+		[
+			2,
+			"VariableDeclaration"
+		],
+		[
+			1,
+			"ElementaryTypeName"
+		],
+		[
+			5,
+			"FunctionDefinition"
+		],
+		[
+			6,
+			"Block"
+		],
+		[
+			7,
+			"Return"
+		],
+		[
+			8,
+			"Identifier"
+		],
+		[
+			9,
+			"ParameterList"
+		],
+		[
+			10,
+			"ParameterList"
+		],
+		[
+			11,
+			"VariableDeclaration"
+		],
+		[
+			12,
+			"ElementaryTypeName"
+		]
+	],
+	"calls": [
+		{
+			"language": "Solidity",
+			"sources": [
+				"__VIRTUAL__.sol"
+			],
+			"stopAfter": null,
+			"requestBytes": 224,
+			"errors": [],
+			"nodeCount": 4
+		},
+		{
+			"language": "Solidity",
+			"sources": [
+				"__AstFragment.sol"
+			],
+			"stopAfter": "parsing",
+			"requestBytes": 377,
+			"errors": [],
+			"nodeCount": 11
+		},
+		{
+			"language": "SolidityAST",
+			"sources": [
+				"Counter.sol"
+			],
+			"stopAfter": null,
+			"requestBytes": 2300,
+			"errors": [],
+			"nodeCount": 12
+		}
+	],
+	"original": {
+		"hasCompilerErrors": false,
+		"diagnostics": [
+			{
+				"severity": "warning",
+				"message": "SPDX license identifier not provided in source file. Before publishing, consider adding a comment containing \"SPDX-License-Identifier: <SPDX-License>\" to each source file. Use \"SPDX-License-Identifier: UNLICENSED\" for non-open-source code. Please see https://spdx.org for more information."
+			},
+			{
+				"severity": "warning",
+				"message": "Source file does not specify required compiler version! Consider adding \"pragma solidity ^0.8.30;\""
+			}
+		],
+		"abi": [],
+		"methodIdentifiers": null,
+		"deployedBytes": 62,
+		"deployedPrefix": "0x60806040525f5ffdfea26469"
+	},
+	"stitched": {
+		"hasCompilerErrors": false,
+		"diagnostics": [],
+		"abi": [
+			{
+				"inputs": [],
+				"name": "readValue",
+				"outputs": [
+					{
+						"internalType": "uint256",
+						"name": "",
+						"type": "uint256"
+					}
+				],
+				"stateMutability": "view",
+				"type": "function"
+			}
+		],
+		"methodIdentifiers": {
+			"readValue()": "82da2e57"
+		},
+		"deployedBytes": 175,
+		"deployedPrefix": "0x6080604052348015600e575f"
+	},
+	"broken": {
+		"hasCompilerErrors": true,
+		"diagnostics": [
+			{
+				"severity": "error",
+				"message": "Analysis of the AST failed."
+			},
+			{
+				"severity": "error",
+				"message": "Unknown exception during compilation: /solidity/libsolidity/interface/StandardCompiler.cpp(1395): Throw in function Json solidity::frontend::StandardCompiler::compileSolidity(StandardCompiler::InputsAndSettings)\nDynamic exception type: boost::wrapexcept<solidity::util::Exception>\nstd::exception::what: Failed to import AST: Must call parse only after the SourcesSet state.\n[solidity::util::tag_comment*] = Failed to import AST: Must call parse only after the SourcesSet state.\n"
+			}
+		],
+		"abi": null,
+		"methodIdentifiers": null,
+		"deployedBytes": null,
+		"deployedPrefix": null
+	},
+	"brokenText": {
+		"hasCompilerErrors": true,
+		"diagnostics": [
+			{
+				"severity": "warning",
+				"message": "SPDX license identifier not provided in source file. Before publishing, consider adding a comment containing \"SPDX-License-Identifier: <SPDX-License>\" to each source file. Use \"SPDX-License-Identifier: UNLICENSED\" for non-open-source code. Please see https://spdx.org for more information."
+			},
+			{
+				"severity": "warning",
+				"message": "Source file does not specify required compiler version! Consider adding \"pragma solidity ^0.8.30;\""
+			},
+			{
+				"severity": "error",
+				"message": "Undeclared identifier."
+			}
+		],
+		"abi": null,
+		"methodIdentifiers": null,
+		"deployedBytes": null,
+		"deployedPrefix": null
+	}
+}
