@@ -1,0 +1,12 @@
+RewardsVault: contracts/v1 -> contracts/v2-unsafe
+  moved    totalShares: slot 49 byte 0 -> slot 50 byte 0
+  moved    treasury: slot 50 byte 0 -> slot 51 byte 0
+  moved    rewardRate: slot 50 byte 20 -> slot 51 byte 20
+  moved    positions: slot 51 byte 0 -> slot 52 byte 0
+  moved    positions[].depositedAt: slot 0 byte 16 -> slot 0 byte 24
+  added    positions[].lockedUntil: uint64 at slot 0 byte 16
+  added    guardian: address at slot 1 byte 0
+  added    lockBonusBps: uint16 at slot 53 byte 0
+Do not upgrade. Deployed values that would be misread: 5
+  fix: Declare the __gap after guardian as uint256[47], not uint256[48].
+  fix: Add new members at the end of struct RewardsVault.Position.

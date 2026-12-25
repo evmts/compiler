@@ -206,6 +206,20 @@ describe('Compiler constructor', () => {
 		)
 	})
 
+	test('records the solc version that ran and reuses it for the artifact AST', () => {
+		const source = 'pragma solidity =0.8.29; contract Pinned { uint256 private value; }'
+		const compiler = new Compiler({ cacheEnabled: false })
+		const output = compiler.compileSources({ 'Pinned.sol': source }, { solcVersion: ALT_SOLC_VERSION })
+		expect(output.hasCompilerErrors()).toBe(false)
+
+		const artifact = output.artifacts['Pinned.sol']!
+		expect(artifact.solcVersion).toBe(ALT_SOLC_VERSION)
+		expect(artifact.toJson().solcVersion).toBe(ALT_SOLC_VERSION)
+		// validate() recompiles, and the pragma accepts only the recorded version.
+		expect(() => artifact.ast!.validate()).not.toThrow()
+		expect(compiler.compileSource(INLINE_SOURCE).artifact?.solcVersion).toBe(DEFAULT_SOLC_VERSION)
+	})
+
 	test('per-call overrides referencing missing solc versions throw and keep state intact', () => {
 		const compiler = new Compiler({ cacheEnabled: false })
 		expect(() => compiler.compileSource(INLINE_SOURCE, { solcVersion: '999.0.0' })).toThrowErrorMatchingInlineSnapshot(

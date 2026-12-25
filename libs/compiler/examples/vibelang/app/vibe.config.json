@@ -1,0 +1,13 @@
+{
+	"plugins": [
+		{
+			"package": "../solidity-plugin.mjs",
+			"options": {
+				"solcVersion": "0.8.30",
+				"digests": {
+					"src/Counter.sol:Counter": "aea0d785ffbf4f35476b31e5d3ba5dd442d7051e66528e80d5f90a61533e8c2d"
+				}
+			}
+		}
+	]
+}
