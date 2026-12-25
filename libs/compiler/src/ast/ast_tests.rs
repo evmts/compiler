@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests {
   use crate::ast::{Ast, FragmentTarget, SourceTarget};
+  use crate::internal::config::{AstConfigOptions, ResolveConflictStrategy};
   use serde_json::Value;
 
   const SAMPLE_CONTRACT: &str = r#"
@@ -238,5 +239,185 @@ contract WithAssembly {
       ast.inject_shadow_at_edges("missing()", &["uint256 __x = 0;".to_string()], &[], None);
 
     assert!(result.is_err(), "expected missing function to error");
+  }
+
+  const TYPED_CONTRACT: &str = r#"
+contract Dep {}
+
+contract Typed {
+  uint256 constant N = 2;
+  struct P { uint256 a; }
+  enum E { A, B }
+  type U is uint256;
+
+  function target(P memory) internal {}
+  function target(E) internal {}
+  function target(U) internal {}
+  function target(Dep) internal {}
+  function target(uint256[2] memory) internal {}
+  function target(uint256[3] memory) internal {}
+  function target(uint256[N * 2 + 1] memory) internal {}
+  function target(uint256[] memory) internal {}
+  function target(P[2][] memory) internal {}
+  function target(mapping(address owner => uint256 balance) storage) internal {}
+  function target(function(uint256 value) external returns (bool)) internal {}
+}
+"#;
+
+  const TYPED_PARAMETERS: [&str; 11] = [
+    "P memory",
+    "E",
+    "U",
+    "Dep",
+    "uint[2] memory",
+    "uint256[3] memory",
+    "uint256[N * 2 + 1] memory",
+    "uint256[] memory",
+    "P[2][] memory",
+    "mapping(address => uint256) storage",
+    "function(uint value) external returns (bool)",
+  ];
+
+  fn load(source: &str, validated: bool) -> Ast {
+    let mut ast = Ast::new(None).expect("create ast");
+    ast
+      .from_source(SourceTarget::Text(source.into()), None)
+      .expect("load source");
+    if validated {
+      ast.validate().expect("source is valid");
+    }
+    ast
+  }
+
+  fn functions(ast: &Ast) -> Vec<Value> {
+    ast.source_unit().expect("loaded ast")["nodes"]
+      .as_array()
+      .expect("source nodes")
+      .iter()
+      .filter_map(|node| node["nodes"].as_array())
+      .flatten()
+      .filter(|node| node["nodeType"] == "FunctionDefinition")
+      .cloned()
+      .collect()
+  }
+
+  fn indices_with_statements(ast: &Ast) -> Vec<usize> {
+    functions(ast)
+      .iter()
+      .enumerate()
+      .filter(|(_, function)| {
+        function["body"]["statements"]
+          .as_array()
+          .is_some_and(|statements| !statements.is_empty())
+      })
+      .map(|(idx, _)| idx)
+      .collect()
+  }
+
+  #[test]
+  fn edge_selector_matches_exactly_its_own_overload() {
+    for validated in [false, true] {
+      for (idx, parameter) in TYPED_PARAMETERS.iter().enumerate() {
+        let mut ast = load(TYPED_CONTRACT, validated);
+        ast
+          .inject_shadow_at_edges(
+            &format!("target({parameter})"),
+            &["require(true);".to_string()],
+            &[],
+            None,
+          )
+          .unwrap_or_else(|err| panic!("{parameter} (validated={validated}): {err}"));
+        assert_eq!(indices_with_statements(&ast), [idx], "{parameter}");
+        ast.validate().expect("instrumented contract is valid");
+      }
+    }
+  }
+
+  #[test]
+  fn replace_swaps_exactly_the_matching_overload() {
+    for validated in [false, true] {
+      for (idx, parameter) in TYPED_PARAMETERS.iter().enumerate() {
+        let mut ast = load(TYPED_CONTRACT, validated);
+        let options = AstConfigOptions {
+          resolve_conflict_strategy: Some(ResolveConflictStrategy::Replace),
+          ..Default::default()
+        };
+        ast
+          .inject_shadow(
+            FragmentTarget::Text(format!(
+              "function target({parameter}) internal {{ require(true); }}"
+            )),
+            Some(options),
+          )
+          .expect("inject replacement");
+        assert_eq!(
+          functions(&ast).len(),
+          TYPED_PARAMETERS.len(),
+          "{parameter} (validated={validated})"
+        );
+        assert_eq!(indices_with_statements(&ast), [idx], "{parameter}");
+        ast.validate().expect("replaced contract is valid");
+      }
+    }
+  }
+
+  #[test]
+  fn after_hooks_may_declare_locals_on_every_exit_path() {
+    const HOOK: &str = "uint256 seen = stored; emit Seen(seen);";
+    for body in [
+      "stored = x;",
+      "return x;",
+      "stored = x; return x;",
+      "if (x > 1) return 1; return x;",
+      "if (x > 1) { return 1; } else { return 2; }",
+      "while (x > 1) { return x; } return 0;",
+      "unchecked { return x + 1; }",
+    ] {
+      let source = format!(
+        "contract Hooked {{ uint256 stored; event Seen(uint256 value); \
+         function run(uint256 x) public returns (uint256) {{ {body} }} }}"
+      );
+      let mut ast = load(&source, false);
+      ast
+        .inject_shadow_at_edges(
+          "run(uint256)",
+          &["uint256 entry = stored;".to_string()],
+          &[HOOK.to_string(), "require(seen >= entry);".to_string()],
+          None,
+        )
+        .expect("inject hooks");
+      ast
+        .validate()
+        .unwrap_or_else(|err| panic!("body `{body}`: {err}"));
+    }
+  }
+
+  #[test]
+  fn expose_internal_functions_leaves_external_functions_untouched() {
+    const SOURCE: &str = r#"
+interface IThing { function ping() external; }
+
+contract Thing is IThing {
+  function ping() external {}
+  function open() public {}
+  function inner() internal {}
+  function hidden() private {}
+  receive() external payable {}
+  fallback() external payable {}
+}
+"#;
+    let mut ast = load(SOURCE, false);
+    ast
+      .expose_internal_functions(None)
+      .expect("expose functions");
+    let visibilities: Vec<String> = functions(&ast)
+      .iter()
+      .map(|function| function["visibility"].as_str().unwrap().to_string())
+      .collect();
+    assert_eq!(
+      visibilities,
+      ["external", "external", "public", "public", "public", "external", "external"]
+    );
+    ast.validate().expect("exposed contract is valid");
   }
 }
