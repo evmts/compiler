@@ -16,6 +16,9 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
   cache locations. Canonicalization may fall back to a lexical join. Absolute
   paths and symlinks can leave the root. Treat configuration, compiler binaries,
   project files and writable cache directories as trusted.
+- [FUZZ] contract/linking.rs writes library addresses at offsets supplied by the
+  compiler or a JSON snapshot. Each write is bounds checked and must land on a
+  placeholder. Properties compare every byte and reject shifted offsets.
 - [FUZZ] ast/utils.rs and ast/stitcher.rs clone and renumber owned JSON.
   Snapshot IDs must be unique and the maximum plus new nodes must fit i64.
   Snapshot properties compare every assigned ID and the final cursor.
@@ -40,8 +43,9 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
 - `libs/compiler/src/compiler/mod.rs` 8db0e360038fb0309f8437366b2b471df81752e042fae3dc35f0aeba5bb82f81
 - `libs/compiler/src/compiler/output.rs` a1903a032b52d2d6dff698a3b3dd592da5ac1017b18ab732b524c301fb90c5e0
 - `libs/compiler/src/compiler/project_runner.rs` cad48c75e379fe6e82617bb0e3d8b3cab235087136971df1208d4b741c218376
-- `libs/compiler/src/contract/core.rs` 9aa34d71c07c4f6c1b816accbac6c771b884c1ac1e3ed154edcfd01d05807c96
-- `libs/compiler/src/contract/mod.rs` 4dc1b714182ccec2feb19e7731a87d1f70d5a2a554f25766fb862e9c4735fd6c
+- `libs/compiler/src/contract/core.rs` c8b41beb207e6d2af2857d7f49480cfdc7201376498d771f8c10124f5eb6f118
+- `libs/compiler/src/contract/linking.rs` 0bf0c0828377eda67b4901c7b3bf6299c25862ec11e70b1fb2e2e73e8d866972
+- `libs/compiler/src/contract/mod.rs` 79342a05d564e8b13c3f91ce6c410bd585c2b8097c0b133835156940a23c3e1e
 - `libs/compiler/src/internal/config.rs` ab37fc6f0ae132d0f404ea9463751fb37bd38d9ff6d9c4583bd346cdca15d1bb
 - `libs/compiler/src/internal/errors.rs` 07aae7bbd2a717dd3e1c2dae878d21f7d2b32dba07bd3434835773ad0fc7fa80
 - `libs/compiler/src/internal/logging.rs` 97bbd29ff0952adf44ce02439e48fb919e918a604682ccb680fe19826b474594

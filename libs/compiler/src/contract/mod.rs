@@ -1,4 +1,5 @@
 mod core;
+mod linking;
 
 use crate::ast::utils::from_js_value;
 use crate::internal::errors::napi_error;
@@ -9,6 +10,7 @@ use core::{
 };
 use foundry_compilers::artifacts::ConfigurableContractArtifact;
 use foundry_compilers::Artifact;
+use linking::{link_bytecode, LibraryAddresses, LinkReferences, UnlinkedBytecode};
 use log::info;
 use napi::bindgen_prelude::*;
 use napi::{Either, JsUnknown, ValueType};
@@ -132,7 +134,7 @@ impl Contract {
     self.state.address = address;
   }
 
-  /// Replace the recorded creation bytecode.
+  /// Replace the recorded creation bytecode, along with any unlinked version of it.
   pub fn with_creation_bytecode(&mut self, bytecode: Option<ContractBytecode>) {
     let length = bytecode.as_ref().map(|value| value.len()).unwrap_or(0);
     info!(
@@ -140,9 +142,10 @@ impl Contract {
       "updating creation bytecode (len={length})"
     );
     self.state.creation_bytecode = bytecode;
+    self.state.unlinked_creation_bytecode = None;
   }
 
-  /// Replace the recorded deployed bytecode.
+  /// Replace the recorded deployed bytecode, along with any unlinked version of it.
   pub fn with_deployed_bytecode(&mut self, bytecode: Option<ContractBytecode>) {
     let length = bytecode.as_ref().map(|value| value.len()).unwrap_or(0);
     info!(
@@ -150,6 +153,28 @@ impl Contract {
       "updating deployed bytecode (len={length})"
     );
     self.state.deployed_bytecode = bytecode;
+    self.state.unlinked_deployed_bytecode = None;
+  }
+
+  /// Insert the supplied library addresses into the unlinked creation and deployed bytecode.
+  /// Leaves the contract untouched when any library is missing, unknown, or ambiguous.
+  pub fn link_libraries(
+    &mut self,
+    libraries: &LibraryAddresses,
+  ) -> std::result::Result<(), String> {
+    let (creation, deployed) = link_bytecode(
+      &self.state.name,
+      self.state.unlinked_creation_bytecode.as_ref(),
+      self.state.unlinked_deployed_bytecode.as_ref(),
+      libraries,
+    )?;
+    if let Some(bytecode) = creation {
+      self.with_creation_bytecode(Some(bytecode));
+    }
+    if let Some(bytecode) = deployed {
+      self.with_deployed_bytecode(Some(bytecode));
+    }
+    Ok(())
   }
 }
 
@@ -190,6 +215,28 @@ impl From<&ContractBytecode> for JsContractBytecode {
   }
 }
 
+/// Bytecode that still needs external library addresses before it can be deployed.
+#[napi(object, js_name = "UnlinkedBytecode")]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JsUnlinkedBytecode {
+  /// Compiler output prefixed with `0x`. Each library address is still a `__$...$__` placeholder, so
+  /// this is not valid hex.
+  pub object: String,
+  /// Placeholder byte offsets keyed by library source path, then by library name.
+  #[napi(ts_type = "Record<string, Record<string, LinkReference[]>>")]
+  pub link_references: LinkReferences,
+}
+
+impl From<&UnlinkedBytecode> for JsUnlinkedBytecode {
+  fn from(bytecode: &UnlinkedBytecode) -> Self {
+    Self {
+      object: bytecode.object.clone(),
+      link_references: bytecode.link_references.clone(),
+    }
+  }
+}
+
 /// Immutable snapshot of contract metadata surfaced to JavaScript consumers.
 #[napi(object, js_name = "ContractState")]
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -207,12 +254,20 @@ pub struct JsContractState {
   pub source_path: Option<String>,
   /// Numeric source identifier assigned by solc (used to correlate diagnostics back to sources).
   pub source_id: Option<u32>,
-  /// Raw creation bytecode snapshot (`bytecode.object` / constructor bytecode).
+  /// Raw creation bytecode snapshot (`bytecode.object` / constructor bytecode). Absent while the
+  /// contract has unlinked libraries; see `unlinkedCreationBytecode`.
   #[napi(ts_type = "ContractBytecode | null | undefined")]
   pub creation_bytecode: Option<JsContractBytecode>,
-  /// Raw deployed bytecode snapshot (`deployedBytecode.object`).
+  /// Raw deployed bytecode snapshot (`deployedBytecode.object`). Absent while the contract has
+  /// unlinked libraries; see `unlinkedDeployedBytecode`.
   #[napi(ts_type = "ContractBytecode | null | undefined")]
   pub deployed_bytecode: Option<JsContractBytecode>,
+  /// Creation bytecode with library placeholders, present until `linkLibraries` resolves them.
+  #[napi(ts_type = "UnlinkedBytecode | null | undefined")]
+  pub unlinked_creation_bytecode: Option<JsUnlinkedBytecode>,
+  /// Deployed bytecode with library placeholders, present until `linkLibraries` resolves them.
+  #[napi(ts_type = "UnlinkedBytecode | null | undefined")]
+  pub unlinked_deployed_bytecode: Option<JsUnlinkedBytecode>,
   /// Compiler metadata payload describing the build (stringified JSON in recent solc versions).
   #[napi(ts_type = "string | Record<string, unknown> | null | undefined")]
   pub metadata: Option<Value>,
@@ -279,6 +334,14 @@ pub fn contract_state_to_js(state: &ContractState) -> JsContractState {
       .deployed_bytecode
       .as_ref()
       .map(JsContractBytecode::from),
+    unlinked_creation_bytecode: state
+      .unlinked_creation_bytecode
+      .as_ref()
+      .map(JsUnlinkedBytecode::from),
+    unlinked_deployed_bytecode: state
+      .unlinked_deployed_bytecode
+      .as_ref()
+      .map(JsUnlinkedBytecode::from),
     metadata: state.metadata.clone(),
     userdoc: state.userdoc.clone(),
     devdoc: state.devdoc.clone(),
@@ -326,6 +389,15 @@ fn contract_state_from_json_inner(value: &Value) -> std::result::Result<Contract
     .map(|value| value as u32);
   state.creation_bytecode = json_to_bytecode_inner(obj.get("creationBytecode"))?;
   state.deployed_bytecode = json_to_bytecode_inner(obj.get("deployedBytecode"))?;
+  // Linked bytecode wins, so a state never describes the same object both ways.
+  if state.creation_bytecode.is_none() {
+    state.unlinked_creation_bytecode =
+      json_to_unlinked_bytecode(obj.get("unlinkedCreationBytecode"))?;
+  }
+  if state.deployed_bytecode.is_none() {
+    state.unlinked_deployed_bytecode =
+      json_to_unlinked_bytecode(obj.get("unlinkedDeployedBytecode"))?;
+  }
   state.metadata = clone_non_null(obj.get("metadata"));
   state.userdoc = clone_non_null(obj.get("userdoc"));
   state.devdoc = clone_non_null(obj.get("devdoc"));
@@ -367,6 +439,15 @@ fn clone_non_null(value: Option<&Value>) -> Option<Value> {
       Some(val.clone())
     }
   })
+}
+
+fn json_to_unlinked_bytecode(
+  value: Option<&Value>,
+) -> std::result::Result<Option<UnlinkedBytecode>, String> {
+  clone_non_null(value)
+    .map(serde_json::from_value)
+    .transpose()
+    .map_err(|err| format!("Invalid unlinked bytecode: {err}"))
 }
 
 fn json_to_bytecode_inner(
@@ -527,6 +608,24 @@ impl JsContract {
     self.inner.deployed_bytecode().map(JsContractBytecode::from)
   }
 
+  #[napi(getter, ts_return_type = "ContractState['unlinkedCreationBytecode']")]
+  pub fn unlinked_creation_bytecode(&self) -> Option<JsUnlinkedBytecode> {
+    let state = self.inner.state();
+    state
+      .unlinked_creation_bytecode
+      .as_ref()
+      .map(JsUnlinkedBytecode::from)
+  }
+
+  #[napi(getter, ts_return_type = "ContractState['unlinkedDeployedBytecode']")]
+  pub fn unlinked_deployed_bytecode(&self) -> Option<JsUnlinkedBytecode> {
+    let state = self.inner.state();
+    state
+      .unlinked_deployed_bytecode
+      .as_ref()
+      .map(JsUnlinkedBytecode::from)
+  }
+
   #[napi(getter, ts_return_type = "ContractState['abi']")]
   pub fn abi(&self) -> Option<Value> {
     self.inner.state().abi.clone()
@@ -647,6 +746,19 @@ impl JsContract {
       None => None,
     };
     Ok(self.clone_with_deployed_bytecode(next_bytecode))
+  }
+
+  /// Return a new wrapper with deployed library addresses inserted into its bytecode. Name each
+  /// library as `Lib`, `path/Lib.sol:Lib`, or nested as `{ 'path/Lib.sol': { Lib: '0x...' } }`.
+  /// Throws unless every referenced library is given exactly one 20-byte address and every given
+  /// library is referenced.
+  #[napi(ts_args_type = "libraries: LibraryAddresses")]
+  pub fn link_libraries(&self, env: Env, libraries: JsUnknown) -> napi::Result<Self> {
+    let value: Value = from_js_value(&env, libraries)?;
+    let libraries = LibraryAddresses::from_json(&value).map_err(napi_error)?;
+    let mut next = self.clone();
+    next.inner.link_libraries(&libraries).map_err(napi_error)?;
+    Ok(next)
   }
 
   /// Serialise the wrapper back into a plain `ContractState` snapshot.

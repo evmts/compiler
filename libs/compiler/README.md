@@ -184,6 +184,37 @@ console.log(counter.deployedBytecode.hex)
 console.log(counter.toJson()) // normalised contract state
 ```
 
+### Link external libraries
+
+A contract that calls an `external` or `public` library function has no deployable bytecode until each library has an address. If you know the addresses before compiling, pass them as `solcSettings.libraries`. If you deploy the library afterwards, or to a different address on each chain, compile once and link the result:
+
+```ts
+const compiler = new Compiler({ cacheEnabled: false })
+const output = compiler.compileSources({
+	'MathLib.sol': 'library MathLib { function double(uint256 x) external pure returns (uint256) { return x * 2; } }',
+	'LibraryConsumer.sol': `
+    import "./MathLib.sol";
+    contract LibraryConsumer {
+      function double(uint256 x) external pure returns (uint256) { return MathLib.double(x); }
+    }
+  `,
+})
+const { MathLib } = output.artifacts['MathLib.sol'].contracts
+const { LibraryConsumer } = output.artifacts['LibraryConsumer.sol'].contracts
+
+console.log(LibraryConsumer.creationBytecode) // null, because MathLib has no address yet
+console.log(LibraryConsumer.unlinkedCreationBytecode.linkReferences)
+// byte offsets, for example { 'MathLib.sol': { MathLib: [{ start: 124, length: 20 }] } }
+
+const libraryAddress = await deploy(MathLib.creationBytecode.hex) // your own deployment code
+const linked = LibraryConsumer.linkLibraries({ MathLib: libraryAddress })
+console.log(linked.creationBytecode.hex) // ready to deploy
+```
+
+Name a library as `MathLib`, as `'MathLib.sol:MathLib'` when two sources define the same name, or nested as `{ 'MathLib.sol': { MathLib: address } }`. `linkLibraries` returns a new wrapper and throws if a library is missing, not referenced, ambiguous, or not a 20-byte address. It does not verify address checksums or that code exists at the address.
+
+Linking after compilation replaces only the address bytes, so the metadata hash at the end of the bytecode still describes a build without library addresses. [Solidity recommends](https://docs.soliditylang.org/en/v0.8.30/using-the-compiler.html#library-linking) `solcSettings.libraries` when you need that hash to match, for example for full source verification.
+
 `CompileOutput` instances expose `.artifacts`, `.artifact`, `.errors`, `.diagnostics`, `.hasCompilerErrors()`, and `.toJson()` so downstream tools can safely persist or transport build metadata.
 
 ## Build & Test Commands
@@ -223,7 +254,7 @@ Useful sub-targets:
 - `new Compiler(options)` compiles inline sources or AST units. `.fromFoundryRoot`, `.fromHardhatRoot`, and `.fromRoot` bootstrap project-aware compilers.
 - `compileSource(s)`, `compileFiles`, `compileProject`, `compileContract` return `CompileOutput` snapshots with structured diagnostics, contract wrappers, and standard JSON.
 - `Ast` instances parse Solidity sources, inject fragment sources or AST objects (`injectShadow`), expose internal members, and emit unique-ID `SourceUnit`s ready for compilation.
-- `Contract` wrappers (available in JS and Rust) provide `.withAddress`, `.withCreationBytecode`, `.withDeployedBytecode`, and `.toJson()` for ergonomic artifact manipulation.
+- `Contract` wrappers (available in JS and Rust) provide `.withAddress`, `.withCreationBytecode`, `.withDeployedBytecode`, `.linkLibraries`, and `.toJson()` for ergonomic artifact manipulation.
 
 ## Release Status
 
