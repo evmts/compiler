@@ -145,6 +145,9 @@ pub struct CompilerConfig {
   pub language: CompilerLanguage,
   /// Semver-qualified solc release resolved after applying user overrides. Defaults to `0.8.30`.
   pub solc_version: Version,
+  /// `true` when the caller or `foundry.toml` requested `solc_version`. Project builds then run
+  /// exactly that release instead of choosing one per source from its pragma.
+  pub solc_version_pinned: bool,
   /// Sanitised solc `Settings` struct emitted to the underlying compiler.
   pub solc_settings: Settings,
   /// Resolved Vyper settings used when `language == CompilerLanguage::Vyper`.
@@ -190,6 +193,7 @@ impl Default for CompilerConfig {
       language: CompilerLanguage::Solidity,
       solc_version: crate::internal::solc::default_version()
         .unwrap_or_else(|_| Version::new(0, 8, 30)),
+      solc_version_pinned: false,
       solc_settings,
       vyper_settings: VyperCompilerSettings::default(),
       cache_enabled: true,
@@ -240,6 +244,9 @@ impl CompilerConfig {
 pub struct SolcConfigOptions {
   /// Specific solc version to use instead of the default.
   pub version: Option<Version>,
+  /// Version found in a project's earlier build output. It only replaces the default: it never
+  /// overrides a requested version and never pins project builds.
+  pub inferred_version: Option<Version>,
   /// Front-end language to run (Solidity or Yul). Defaults to the caller's context.
   pub language: Option<FoundrySolcLanguage>,
   /// Partial solc settings that will be merged with Foundry defaults.
@@ -1144,6 +1151,11 @@ impl CompilerConfigBuilder {
     }
     if let Some(version) = solc.version.take() {
       self.config.solc_version = version;
+      self.config.solc_version_pinned = true;
+    } else if let Some(version) = solc.inferred_version.take() {
+      if !self.config.solc_version_pinned {
+        self.config.solc_version = version;
+      }
     }
     if let Some(settings) = solc.resolved_settings.take() {
       self.config.solc_settings = sanitize_settings(&settings)?;

@@ -206,6 +206,32 @@ describe('Compiler constructor', () => {
 		)
 	})
 
+	test.each([true, false])('solcVersion selects the release that compiles (cacheEnabled: %p)', (cacheEnabled) => {
+		const root = createTempDir('tevm-solc-version-')
+		const compiler = Compiler.fromRoot(root, { cacheEnabled, solcVersion: ALT_SOLC_VERSION })
+		const bytecode = (options?: { solcVersion: string }) =>
+			flattenContracts(compiler.compileSource(INLINE_SOURCE, options))[0].creationBytecode?.hex
+
+		// solc writes its own version into the bytecode metadata: 'solc', 0x43, then major, minor, patch.
+		expect(bytecode()).toContain('64736f6c634300081d')
+		expect(bytecode({ solcVersion: DEFAULT_SOLC_VERSION })).toContain('64736f6c634300081e')
+		expect(bytecode()).toContain('64736f6c634300081d')
+	})
+
+	test('compiles Solidity on a machine without Vyper', () => {
+		const script = `
+			const { Compiler } = require(${JSON.stringify(join(__dirname, '../build/index.js'))})
+			const compiler = Compiler.fromRoot(${JSON.stringify(createTempDir('tevm-no-vyper-'))})
+			const output = compiler.compileSource(${JSON.stringify(INLINE_SOURCE)})
+			if (output.hasCompilerErrors()) throw new Error('unexpected compiler errors')
+		`
+		const { exitCode, stderr } = Bun.spawnSync([process.execPath, '-e', script], {
+			env: { ...process.env, PATH: createTempDir('tevm-empty-path-') },
+		})
+		expect(stderr.toString()).toBe('')
+		expect(exitCode).toBe(0)
+	})
+
 	test('per-call overrides referencing missing solc versions throw and keep state intact', () => {
 		const compiler = new Compiler({ cacheEnabled: false })
 		expect(() => compiler.compileSource(INLINE_SOURCE, { solcVersion: '999.0.0' })).toThrowErrorMatchingInlineSnapshot(

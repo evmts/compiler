@@ -11,6 +11,7 @@ use foundry_compilers::buildinfo::BuildInfo;
 use foundry_compilers::compilers::multi::{
   MultiCompiler, MultiCompilerLanguage, MultiCompilerSettings,
 };
+use foundry_compilers::compilers::vyper::Vyper;
 use foundry_compilers::solc::SolcVersionedInput;
 use foundry_compilers::{
   cache::SOLIDITY_FILES_CACHE_FILENAME,
@@ -18,12 +19,15 @@ use foundry_compilers::{
   Project, ProjectBuilder, ProjectPathsConfig,
 };
 use foundry_config::{Config as FoundryConfig, SolcReq};
+use log::info;
 
 use crate::internal::config::{CompilerConfig, CompilerConfigOptions, SolcConfig};
 use crate::internal::errors::{map_err_with_context, Error, Result};
 use crate::internal::path::{canonicalize_path, canonicalize_with_base, ProjectPaths};
 use crate::internal::settings::CompilerSettingsOptions;
-use crate::internal::vyper;
+use crate::internal::{solc, vyper};
+
+const LOG_TARGET: &str = "tevm::project";
 
 #[derive(Clone, Debug)]
 pub enum ProjectLayout {
@@ -142,17 +146,36 @@ pub fn build_project(
 
   builder = builder.settings(multi_settings);
 
-  let vyper_path = config
-    .vyper_settings
-    .path
-    .clone()
-    .or_else(|| Some(vyper::default_path()));
-  let multi_compiler = map_err_with_context(
-    MultiCompiler::new(Some(SolcCompiler::default()), vyper_path),
-    "Failed to initialise compilers",
-  )?;
+  let multi_compiler = MultiCompiler {
+    solc: Some(solc_compiler(config)?),
+    vyper: vyper_compiler(config, vyper::default_path())?,
+  };
 
   map_err_with_context(builder.build(multi_compiler), "Failed to configure project")
+}
+
+/// A requested release compiles every source. Without a request, each source gets a release that
+/// its pragma allows, so one project can mix releases.
+fn solc_compiler(config: &CompilerConfig) -> Result<SolcCompiler> {
+  if config.solc_version_pinned && config.language.is_solc_language() {
+    solc::ensure_installed(&config.solc_version).map(SolcCompiler::Specific)
+  } else {
+    Ok(SolcCompiler::default())
+  }
+}
+
+/// Loads Vyper from the configured path, or from `default_path` when none is configured. Solidity
+/// builds do without the default one when it is missing.
+fn vyper_compiler(config: &CompilerConfig, default_path: PathBuf) -> Result<Option<Vyper>> {
+  let configured = config.vyper_settings.path.clone();
+  let optional = configured.is_none() && config.language.is_solc_language();
+  match Vyper::new(configured.unwrap_or(default_path)) {
+    Err(err) if optional => {
+      info!(target: LOG_TARGET, "continuing without Vyper: {err}");
+      Ok(None)
+    }
+    result => map_err_with_context(result.map(Some), "Failed to initialise compilers"),
+  }
 }
 
 pub fn create_synthetic_context(base_dir: &Path) -> Result<ProjectContext> {
@@ -402,7 +425,7 @@ impl HardhatAdapter {
     overrides.no_artifacts = Some(false);
 
     if let Some((solc_config, cli_settings)) = infer_hardhat_build_info(&paths) {
-      overrides.solc.version = Some(solc_config.version);
+      overrides.solc.inferred_version = Some(solc_config.version);
       let settings_json = map_err_with_context(
         serde_json::to_value(&solc_config.settings),
         "Failed to serialise hardhat compiler settings",
@@ -525,6 +548,7 @@ struct CliSettingsData {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::internal::config::CompilerLanguage;
   use std::path::{Path, PathBuf};
   use tempfile::tempdir;
 
@@ -549,6 +573,21 @@ mod tests {
       expected.display(),
       values
     );
+  }
+
+  #[test]
+  fn only_solidity_builds_do_without_a_missing_default_vyper() {
+    let missing = || PathBuf::from("/definitely/missing/vyper");
+    let mut config = CompilerConfig::default();
+    let vyper = vyper_compiler(&config, missing()).expect("Solidity build");
+    assert!(vyper.is_none());
+
+    config.language = CompilerLanguage::Vyper;
+    assert!(vyper_compiler(&config, missing()).is_err());
+
+    config.language = CompilerLanguage::Solidity;
+    config.vyper_settings.path = Some(missing());
+    assert!(vyper_compiler(&config, vyper::default_path()).is_err());
   }
 
   #[test]
