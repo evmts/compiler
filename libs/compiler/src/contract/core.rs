@@ -12,6 +12,8 @@ use hex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::linking::UnlinkedBytecode;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContractBytecode {
   bytes: Vec<u8>,
@@ -204,6 +206,10 @@ pub struct ContractState {
   pub creation_bytecode: Option<ContractBytecode>,
   /// Deployed bytecode wrapper when available (`deployedBytecode.object`).
   pub deployed_bytecode: Option<ContractBytecode>,
+  /// Creation bytecode whose external libraries have no address yet.
+  pub unlinked_creation_bytecode: Option<UnlinkedBytecode>,
+  /// Deployed bytecode whose external libraries have no address yet.
+  pub unlinked_deployed_bytecode: Option<UnlinkedBytecode>,
   /// Source file path that emitted the contract, relative to the project root when available.
   pub source_path: Option<String>,
   /// Numeric source identifier assigned by solc.
@@ -276,6 +282,16 @@ impl ContractBuilder {
 
   fn set_deployed_bytecode(mut self, bytecode: Option<ContractBytecode>) -> Self {
     self.state.deployed_bytecode = bytecode;
+    self
+  }
+
+  fn set_unlinked_creation_bytecode(mut self, bytecode: Option<UnlinkedBytecode>) -> Self {
+    self.state.unlinked_creation_bytecode = bytecode;
+    self
+  }
+
+  fn set_unlinked_deployed_bytecode(mut self, bytecode: Option<UnlinkedBytecode>) -> Self {
+    self.state.unlinked_deployed_bytecode = bytecode;
     self
   }
 
@@ -438,6 +454,7 @@ fn build_from_project_artifact(name: &str, artifact: &impl Artifact) -> Contract
     if let Some(bytecode) = ContractBytecode::from_compact_bytecode(source.as_ref()) {
       builder = builder.set_creation_bytecode(Some(bytecode));
     }
+    builder = builder.set_unlinked_creation_bytecode(unlinked_compact(Some(source.as_ref())));
     if let Some(map) = source.as_ref().source_map.clone() {
       builder = builder.set_creation_source_map(Some(map));
     }
@@ -448,6 +465,7 @@ fn build_from_project_artifact(name: &str, artifact: &impl Artifact) -> Contract
     let bytecode = ContractBytecode::from_compact_deployed_bytecode(deployed.as_ref());
     builder = builder
       .set_deployed_bytecode(bytecode)
+      .set_unlinked_deployed_bytecode(unlinked_compact(deployed.as_ref().bytecode.as_ref()))
       .set_immutable_references(optional_map(immutable_refs));
   }
 
@@ -550,7 +568,9 @@ fn apply_standard_json_evm(
   deployed: Option<&DeployedBytecode>,
 ) -> ContractBuilder {
   if let Some(bytecode) = bytecode {
-    builder = builder.set_creation_bytecode(ContractBytecode::from_bytecode(bytecode));
+    builder = builder
+      .set_creation_bytecode(ContractBytecode::from_bytecode(bytecode))
+      .set_unlinked_creation_bytecode(unlinked_standard(Some(bytecode)));
     if let Some(map) = &bytecode.source_map {
       builder = builder.set_creation_source_map(Some(map.clone()));
     }
@@ -561,6 +581,7 @@ fn apply_standard_json_evm(
     let immutable_refs = deserialize_immutable_refs(&deployed.immutable_references);
     builder = builder
       .set_deployed_bytecode(bytecode)
+      .set_unlinked_deployed_bytecode(unlinked_standard(deployed.bytecode.as_ref()))
       .set_immutable_references(optional_map(immutable_refs));
   }
 
@@ -573,7 +594,9 @@ fn apply_compact_evm_artifacts(
   deployed: Option<&CompactDeployedBytecode>,
 ) -> ContractBuilder {
   if let Some(bytecode) = bytecode {
-    builder = builder.set_creation_bytecode(ContractBytecode::from_compact_bytecode(bytecode));
+    builder = builder
+      .set_creation_bytecode(ContractBytecode::from_compact_bytecode(bytecode))
+      .set_unlinked_creation_bytecode(unlinked_compact(Some(bytecode)));
     if let Some(map) = &bytecode.source_map {
       builder = builder.set_creation_source_map(Some(map.clone()));
     }
@@ -584,10 +607,21 @@ fn apply_compact_evm_artifacts(
     let immutable_refs = deserialize_immutable_refs(&deployed.immutable_references);
     builder = builder
       .set_deployed_bytecode(bytecode)
+      .set_unlinked_deployed_bytecode(unlinked_compact(deployed.bytecode.as_ref()))
       .set_immutable_references(optional_map(immutable_refs));
   }
 
   builder
+}
+
+fn unlinked_standard(bytecode: Option<&Bytecode>) -> Option<UnlinkedBytecode> {
+  bytecode
+    .and_then(|bytecode| UnlinkedBytecode::from_object(&bytecode.object, &bytecode.link_references))
+}
+
+fn unlinked_compact(bytecode: Option<&CompactBytecode>) -> Option<UnlinkedBytecode> {
+  bytecode
+    .and_then(|bytecode| UnlinkedBytecode::from_object(&bytecode.object, &bytecode.link_references))
 }
 
 fn serialize<T: Serialize>(value: &T) -> Option<Value> {
