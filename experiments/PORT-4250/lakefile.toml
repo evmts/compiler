@@ -1,0 +1,17 @@
+name = "receipt"
+defaultTargets = ["Receipt", "Audit", "receipt"]
+
+# The maintained package, unmodified: its `assigned`/`distinct` are reused here.
+[[require]]
+name = "compilerSpec"
+path = "../../verify/lean"
+
+[[lean_lib]]
+name = "Receipt"
+
+[[lean_exe]]
+name = "receipt"
+root = "Main"
+
+[[lean_lib]]
+name = "Audit"
