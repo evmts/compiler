@@ -397,7 +397,7 @@ fn expose_functions_internal(
           if let Some(object) = member.as_object_mut() {
             match object.get_mut("visibility") {
               Some(value) => {
-                if !matches!(value.as_str(), Some("public")) {
+                if matches!(value.as_str(), Some("private" | "internal")) {
                   *value = Value::String("public".to_string());
                 }
               }
