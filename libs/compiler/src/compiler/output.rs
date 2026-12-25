@@ -297,6 +297,14 @@ impl CompileOutput {
   pub fn to_json(&self) -> CompileOutputJson {
     CompileOutputJson::from_compile_output(self)
   }
+
+  /// Record the solc release that ran. Standard JSON output does not name it.
+  pub(crate) fn with_solc_version(mut self, version: &Version) -> Self {
+    for source in self.artifacts.values_mut().chain(self.artifact.as_mut()) {
+      source.solc_version = Some(version.clone());
+    }
+    self
+  }
 }
 
 /// Serializable projection of `CompileOutput` exposed to JS callers.
@@ -1003,6 +1011,25 @@ mod tests {
     assert!(source_snapshot.ast.is_some());
     let raw_snapshot = snapshot.raw_artifacts.expect("raw snapshot");
     assert!(raw_snapshot["sources"]["Inline.sol"].get("ast").is_some());
+  }
+
+  #[test]
+  fn with_solc_version_marks_every_artifact() {
+    let source_file = SourceFile { id: 1, ast: None };
+    let mut output = CompilerOutput::default();
+    output
+      .sources
+      .insert(PathBuf::from("Inline.sol"), source_file);
+    let version = Version::new(0, 8, 29);
+    let core = from_standard_json(output).with_solc_version(&version);
+
+    assert_eq!(
+      core.artifacts["Inline.sol"].solc_version.as_ref(),
+      Some(&version)
+    );
+    let snapshot = core.to_json();
+    let artifact = snapshot.artifact.expect("sole artifact snapshot");
+    assert_eq!(artifact.solc_version.as_deref(), Some("0.8.29"));
   }
 
   #[test]

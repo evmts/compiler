@@ -943,6 +943,7 @@ exports[`compile returns compile output snapshot 1`] = `
       "userdoc": {},
     },
   },
+  "solcVersion": "0.8.30",
   "sourceId": 0,
   "sourcePath": "__VIRTUAL__.sol",
 }

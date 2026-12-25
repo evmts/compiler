@@ -288,7 +288,7 @@ fn compile_standard_sources(
       input.sanitize(&solc.version);
       let output: CompilerOutput =
         map_err_with_context(solc.compile_as(&input), "Solc compilation failed")?;
-      Ok(from_standard_json(output))
+      Ok(from_standard_json(output).with_solc_version(&solc.version))
     }
     CompilerLanguage::Vyper => {
       info!(
@@ -363,7 +363,7 @@ fn compile_ast_sources(
 
   let output: CompilerOutput =
     map_err_with_context(solc.compile_as(&input), "Solc compilation failed")?;
-  Ok(from_standard_json(output))
+  Ok(from_standard_json(output).with_solc_version(&solc.version))
 }
 
 fn compile_file_paths(

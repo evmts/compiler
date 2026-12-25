@@ -77,6 +77,7 @@ node bench/run.mjs --smoke
 - [`AGENTS.md`](AGENTS.md) — maintainer & agent workflow, VCS (`jj`), and verification gates
 - [`libs/compiler/README.md`](libs/compiler/README.md) — full API reference, toolchain prerequisites (`solc`/`svm`, `vyper`), and troubleshooting
 - [`libs/compiler/test/integrations.spec.ts`](libs/compiler/test/integrations.spec.ts) — end-to-end compilation examples
+- [`libs/compiler/examples/storage-upgrade/`](libs/compiler/examples/storage-upgrade/README.md) — CI gate that stops a proxy upgrade from corrupting storage
 - [`libs/compiler/build/llms.txt`](libs/compiler/build/llms.txt) — LLM-ready bundle of docs, types, and specs
 
 ## Coding agents

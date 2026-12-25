@@ -8,6 +8,10 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
   unsafe N-API conversions. Raw environment and value handles must belong to
   the same live callback. Conversion errors propagate through Result. Never
   retain these handles in compiler state or pass them between workers.
+- [ARG] The standard JSON and AST paths copy the selected solc version into
+  each owned artifact, including the single-source projection. The version
+  is cloned before returning the output. No compiler borrow or N-API handle
+  survives this operation.
 - [ARG] All exported N-API objects rely on napi-rs for handle scopes. AST JSON,
   strings, bytecode and maps allocate owned Rust storage. Recursive JSON walks
   require bounded input depth and memory. Allocation failure can abort the
@@ -35,10 +39,10 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
 - `libs/compiler/src/ast/stitcher.rs` 08aee54d8ee58864059a4c243ced65d9656bc380595fa67b22f166c2cc12eb74
 - `libs/compiler/src/ast/utils.rs` 9863113a5706197ebe2119677ad2e248a9dabad66c92e06c1fc7fa266b85eccb
 - `libs/compiler/src/compiler/compiler_tests.rs` ba7169ef2f75610bcefbff0abd1778de1733d50436b6459ef0e56e846d5832ab
-- `libs/compiler/src/compiler/core.rs` fa023852a918ebd9fdddd27713a9448f3aa0e353830b223095805dc19dcea8f3
+- `libs/compiler/src/compiler/core.rs` f508a66bc2ab09fee34111e67c79b9db33ace66d14e63f2b7dad1a345996c7b9
 - `libs/compiler/src/compiler/input.rs` d5b2d1d190a2e7d70fbe1691eb4db8a9864f8aee6f82f3c5bdf555abe846e782
 - `libs/compiler/src/compiler/mod.rs` 8db0e360038fb0309f8437366b2b471df81752e042fae3dc35f0aeba5bb82f81
-- `libs/compiler/src/compiler/output.rs` a1903a032b52d2d6dff698a3b3dd592da5ac1017b18ab732b524c301fb90c5e0
+- `libs/compiler/src/compiler/output.rs` aa0171df8285e22421a3eac8a7c26f3b1a15d1d1920741729fbf5c6da8560557
 - `libs/compiler/src/compiler/project_runner.rs` cad48c75e379fe6e82617bb0e3d8b3cab235087136971df1208d4b741c218376
 - `libs/compiler/src/contract/core.rs` 9aa34d71c07c4f6c1b816accbac6c771b884c1ac1e3ed154edcfd01d05807c96
 - `libs/compiler/src/contract/mod.rs` 4dc1b714182ccec2feb19e7731a87d1f70d5a2a554f25766fb862e9c4735fd6c
