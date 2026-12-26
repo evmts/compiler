@@ -12,6 +12,8 @@ overrides:
   viem: 2.46.0
   # The published Tevm client imports Eof, which is absent from EVM 10.2.
   "@ethereumjs/evm": 10.1.3
+  # The plugin's default devkit 22 peer range ends at Nx 23.
+  "@monodon/rust@3.0.0>@nx/devkit": 24.1.1
 
 patchedDependencies:
   "@changesets/format@0.1.3": patches/@changesets__format@0.1.3.patch

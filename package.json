@@ -10,15 +10,17 @@
     "build:release": "pnpm all --configuration=production",
     "lint": "nx run-many -t lint format",
     "release:init": "changeset",
-    "release:version": "changeset version",
-    "release:publish": "changeset publish",
+    "release:version": "changeset version && node scripts/sync-version.mjs",
     "test": "nx run-many -t test",
-    "test:fuzz": "cargo test --locked proptest"
+    "test:fuzz": "PROPTEST_CASES=512 cargo test --locked",
+    "test:workspace": "node --test scripts/test/*.test.mjs"
   },
   "private": true,
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
     "@changesets/cli": "^3.2.0",
+    "@emnapi/core": "1.11.3",
+    "@emnapi/runtime": "1.11.3",
     "@monodon/rust": "3.0.0",
     "@napi-rs/cli": "3.0.0-alpha.63",
     "@napi-rs/wasm-runtime": "^1.3.0",

@@ -51,15 +51,18 @@
        - Install `solc` 0.8.29 and 0.8.30 with `svm install 0.8.29` and `svm install 0.8.30`. Once the bindings are built, `Compiler.installSolcVersion(version)` also installs them.
        - Install `vyper` 0.4.3 on your `PATH` for the full suite. The Solidity and Yul APIs can run without it.
     2. **Install dependencies**
+    
        ```bash
        pnpm install --frozen-lockfile
        ```
     3. **Build native bindings**
+    
        ```bash
        pnpm nx run compiler:build
        pnpm nx run compiler:post-build   # copies curated .d.ts files, type-checks, regenerates build/llms.txt
        ```
     4. **Run the full test matrix**
+    
        ```bash
        pnpm all                        # lint, format check, build, and test
        pnpm bench                      # uncached and warm-cache compilation timings
@@ -79,13 +82,13 @@
     await Compiler.installSolcVersion('0.8.30')
     
     const compiler = new Compiler({
-      solcVersion: '0.8.30',
-      cacheEnabled: false,
-      solcSettings: { optimizer: { enabled: true, runs: 200 } },
+    	solcVersion: '0.8.30',
+    	cacheEnabled: false,
+    	solcSettings: { optimizer: { enabled: true, runs: 200 } },
     })
     
     const output = compiler.compileSources({
-      'Example.sol': `
+    	'Example.sol': `
         // SPDX-License-Identifier: MIT
         pragma solidity ^0.8.20;
     
@@ -96,9 +99,9 @@
     })
     
     if (output.hasCompilerErrors()) {
-      console.error(output.diagnostics)
+    	console.error(output.diagnostics)
     } else {
-      console.log(output.artifacts['Example.sol'].contracts.Example.toJson())
+    	console.log(output.artifacts['Example.sol'].contracts.Example.toJson())
     }
     ```
     
@@ -107,70 +110,70 @@
     ### Target existing projects
     
     ```ts
-    import { Compiler } from "@tevm/compiler";
-    import { join } from "node:path";
+    import { Compiler } from '@tevm/compiler'
+    import { join } from 'node:path'
     
     // Reuse foundry.toml configuration, remappings, and cache directories.
-    const foundryRoot = join(process.cwd(), "projects", "foundry-sample");
+    const foundryRoot = join(process.cwd(), 'projects', 'foundry-sample')
     const foundryCompiler = Compiler.fromFoundryRoot(foundryRoot, {
-      solcVersion: "0.8.30",
-    });
+    	solcVersion: '0.8.30',
+    })
     
     // Compile everything the project declares in its remappings/sources
-    const projectSnapshot = foundryCompiler.compileProject();
+    const projectSnapshot = foundryCompiler.compileProject()
     // Narrow to a single contract that will be resolved with the project graph
-    const counterSnapshot = foundryCompiler.compileContract("Counter");
+    const counterSnapshot = foundryCompiler.compileContract('Counter')
     
     // Hardhat projects automatically normalise cache + build-info placement
-    const hardhatRoot = join(process.cwd(), "projects", "hardhat-sample");
-    const hardhatCompiler = Compiler.fromHardhatRoot(hardhatRoot);
+    const hardhatRoot = join(process.cwd(), 'projects', 'hardhat-sample')
+    const hardhatCompiler = Compiler.fromHardhatRoot(hardhatRoot)
     const compiledHardhat = hardhatCompiler.compileSources({
-      "Inline.sol": "contract Inline { function value() public {} }",
-    });
+    	'Inline.sol': 'contract Inline { function value() public {} }',
+    })
     
     // Work inside an arbitrary directory while still persisting .tevm artifacts.
-    const syntheticRoot = join(process.cwd(), "tmp", "inline-only");
-    const syntheticCompiler = Compiler.fromRoot(syntheticRoot);
+    const syntheticRoot = join(process.cwd(), 'tmp', 'inline-only')
+    const syntheticCompiler = Compiler.fromRoot(syntheticRoot)
     // or `new Compiler()` which will use the current workspace as root
-    const inlineSnapshot = syntheticCompiler.compileSource("contract Foo { }");
+    const inlineSnapshot = syntheticCompiler.compileSource('contract Foo { }')
     ```
     
     ### Manipulate ASTs for shadowing contracts
     
     ```ts
-    import { Ast, Compiler } from "@tevm/compiler";
+    import { Ast, Compiler } from '@tevm/compiler'
     
-    await Compiler.installSolcVersion("0.8.30");
+    await Compiler.installSolcVersion('0.8.30')
     
     const ast = new Ast({
-      solcVersion: "0.8.30",
-      instrumentedContract: "Example", // this is not necessary if there is only one contract
+    	solcVersion: '0.8.30',
+    	instrumentedContract: 'Example', // this is not necessary if there is only one contract
     })
-      .fromSource("contract Example { uint256 private value; }")
-      .injectShadow("function getValue() public returns (uint256) { return value; }") // any inline Solidity (contract body)
-      .exposeInternalFunctions() // promote private/internal functions
-      .exposeInternalVariables() // promote private/internal variables
-      .validate(); // optional: recompiles to ensure the AST is sound
+    	.fromSource('contract Example { uint256 private value; }')
+    	.injectShadow('function getValue() public returns (uint256) { return value; }') // any inline Solidity (contract body)
+    	.exposeInternalFunctions() // promote private/internal functions
+    	.exposeInternalVariables() // promote private/internal variables
+    	.validate() // optional: recompiles to ensure the AST is sound
     
-    const stitched = ast.sourceUnit(); // SourceUnit ready for compilation
+    const stitched = ast.sourceUnit() // SourceUnit ready for compilation
     
     // Compile the instrumented AST (this will reuse the cached output from validate() if not invalidated)
-    const compiled = ast.compile();
+    const compiled = ast.compile()
     // which is exactly the same as:
-    const compiler = new Compiler({ solcVersion: "0.8.30" });
-    const output = compiler.compileSources({ "Example.sol": stitched });
+    const compiler = new Compiler({ solcVersion: '0.8.30' })
+    const output = compiler.compileSources({ 'Example.sol': stitched })
     // The compilation output returns ast classes as well
-    const compiledAst = output.artifacts["Example.sol"].ast;
+    const compiledAst = output.artifacts['Example.sol'].ast
     ```
     
     When a fragment redefines existing members you can switch the conflict strategy to replace the matching node while still appending the rest:
     
     ```ts
     ast.injectShadow(
-      "function getValue() public view returns (uint256) { return value + 1; }",
-      // 'safe' is the default strategy (will fail to compile if conflicting members are found)
-      // 'replace' will overwrite the existing members when conflicting
-      { resolveConflictStrategy: 'replace' },
+    	'function getValue() public view returns (uint256) { return value + 1; }',
+    	// 'safe' is the default strategy (will fail to compile if conflicting members are found)
+    	// 'replace' will overwrite the existing members when conflicting
+    	{ resolveConflictStrategy: 'replace' },
     )
     ```
     
@@ -178,29 +181,30 @@
     
     ```ts
     // Inject invariants before and after an existing function body.
-    new Ast({ solcVersion: "0.8.30", instrumentedContract: "Token" })
-      .fromSource(readFileSync("Token.sol", "utf8"))
-      .injectShadowAtEdges("mint(address, uint256)", { // signature can be important if there are overloads
-        before: "uint256 __totalSupplyBefore = totalSupply();",
-        after: "require(totalSupply() == __totalSupplyBefore + amount);",
-      })
-      .validate();
+    new Ast({ solcVersion: '0.8.30', instrumentedContract: 'Token' })
+    	.fromSource(readFileSync('Token.sol', 'utf8'))
+    	.injectShadowAtEdges('mint(address, uint256)', {
+    		// signature can be important if there are overloads
+    		before: 'uint256 __totalSupplyBefore = totalSupply();',
+    		after: 'require(totalSupply() == __totalSupplyBefore + amount);',
+    	})
+    	.validate()
     ```
     
     ```ts
     // Emit a shadow event inside a function
-    new Ast({ solcVersion: "0.8.30", instrumentedContract: "Token" })
-      .fromSource(readFileSync("Token.sol", "utf8"))
-      .injectShadow(`
+    new Ast({ solcVersion: '0.8.30', instrumentedContract: 'Token' })
+    	.fromSource(readFileSync('Token.sol', 'utf8'))
+    	.injectShadow(`
         event BalanceChangeTrace(address account, uint256 balanceAfter);
       `)
-      .injectShadowAtEdges("transfer", {
-        after: [
-            "emit BalanceChangeTrace(msg.sender, balanceOf(msg.sender));",
-            "emit BalanceChangeTrace(to, balanceOf(to));",
-        ],
-      })
-      .validate();
+    	.injectShadowAtEdges('transfer', {
+    		after: [
+    			'emit BalanceChangeTrace(msg.sender, balanceOf(msg.sender));',
+    			'emit BalanceChangeTrace(to, balanceOf(to));',
+    		],
+    	})
+    	.validate()
     ```
     
     AST helpers only support Solidity targets; requests for other languages throw with actionable guidance. Node IDs remain unique after fragment injection, making the resulting tree safe to feed back into the compiler.
@@ -208,17 +212,16 @@
     ### Contract snapshots
     
     ```ts
-    import { Contract } from "@tevm/compiler";
+    import { Contract } from '@tevm/compiler'
     
-    const counter = Contract
-      .fromSolcContractOutput("Counter", artifact)
-      .withAddress("0xabc...")
-      .withDeployedBytecode("0x6000...");
+    const counter = Contract.fromSolcContractOutput('Counter', artifact)
+    	.withAddress('0xabc...')
+    	.withDeployedBytecode('0x6000...')
     
     // address and deployedBytecode are typed
-    console.log(counter.address);
-    console.log(counter.deployedBytecode.hex);
-    console.log(counter.toJson()); // normalised contract state
+    console.log(counter.address)
+    console.log(counter.deployedBytecode.hex)
+    console.log(counter.toJson()) // normalised contract state
     ```
     
     `CompileOutput` instances expose `.artifacts`, `.artifact`, `.errors`, `.diagnostics`, `.hasCompilerErrors()`, and `.toJson()` so downstream tools can safely persist or transport build metadata.
@@ -1152,6 +1155,281 @@
   <test-suite>
     <title>Test Suite</title>
     <description>The specs below define the expected behaviour across supported workflows. Treat them as the definitive acceptance criteria.</description>
+    <spec-file path="test/ast.edges.execution.spec.ts" format="typescript">
+      import { beforeAll, describe, expect, test } from 'bun:test'
+      import { createMemoryClient } from '@tevm/memory-client'
+      import { Ast, Compiler } from '../build/index.js'
+      
+      // `ast.spec.ts` checks the shape of trees produced by `injectShadowAtEdges`. These tests run the
+      // recompiled bytecode instead, since the promise to callers is about execution: `before` runs once on
+      // entry, `after` runs once before every return and on fallthrough, and the function still behaves the same.
+      //
+      // Contracts append digits to `trace`, so a trace reads as the order in which things ran:
+      // 1 = `before` hook, 2 = `after` hook, anything else = original body.
+      const SOLC_VERSION = '0.8.30'
+      const HOOKS = { before: 'mark(1);', after: 'mark(2);' }
+      
+      type Hex = `0x${string}`
+      type Hooks = Parameters<Ast['injectShadowAtEdges']>[1]
+      
+      const compileContract = (source: string, name: string, edges?: { selector: string; hooks: Hooks }) => {
+      	const ast = new Ast({ solcVersion: SOLC_VERSION, instrumentedContract: name }).fromSource(source)
+      	const output = edges
+      		? ast.injectShadowAtEdges(edges.selector, edges.hooks).compile()
+      		: new Compiler({ solcVersion: SOLC_VERSION }).compileSource(source)
+      	if (output.hasCompilerErrors()) {
+      		throw new Error(`Failed to compile ${name}: ${output.errors.map((e) => e.formattedMessage).join(', ')}`)
+      	}
+      	const contract = output.artifact.contracts[name]!
+      	return {
+      		abi: contract.abi! as any[],
+      		creationBytecode: contract.creationBytecode!.hex as Hex,
+      		deployedBytecode: contract.deployedBytecode!.hex as Hex,
+      	}
+      }
+      
+      type Compiled = ReturnType<typeof compileContract>
+      
+      /** Put the runtime bytecode at a fresh address with empty storage and return helpers to drive it. */
+      const install = async (contract: Compiled) => {
+      	const client = createMemoryClient()
+      	const to: Hex = `0x${'c0'.repeat(20)}`
+      	await client.tevmSetAccount({ address: to, deployedBytecode: contract.deployedBytecode })
+      	const call = async (functionName: string, ...args: unknown[]) => {
+      		const result = await client.tevmContract({
+      			to,
+      			abi: contract.abi,
+      			functionName,
+      			args,
+      			addToBlockchain: true,
+      			throwOnFail: false,
+      		} as any)
+      		return { data: result.data as unknown, reverted: (result.errors?.length ?? 0) > 0 }
+      	}
+      	const read = async (functionName: string) => {
+      		const { data, reverted } = await call(functionName)
+      		if (reverted) throw new Error(`Reading ${functionName} reverted`)
+      		return data as bigint
+      	}
+      	const send = async (data: Hex, value = 0n) => {
+      		await client.tevmCall({ to, data, value, skipBalance: true, addToBlockchain: true })
+      	}
+      	return { call, read, send }
+      }
+      
+      beforeAll(() => {
+      	if (!Compiler.isSolcVersionInstalled(SOLC_VERSION)) {
+      		throw new Error(`Solc ${SOLC_VERSION} must be installed before running edge execution tests.`)
+      	}
+      })
+      
+      describe('injectShadowAtEdges execution: control flow', () => {
+      	const ROUTER = `
+      		// SPDX-License-Identifier: MIT
+      		pragma solidity ^0.8.30;
+      		contract Router {
+      			uint256 public trace;
+      			function mark(uint256 digit) internal { trace = trace * 10 + digit; }
+      
+      			function probe(uint256 mode) external pure returns (uint256) {
+      				if (mode == 1) revert("probe");
+      				if (mode == 2) assert(false);
+      				return 77;
+      			}
+      
+      			function route(uint256 path) external returns (uint256 result) {
+      				mark(3);
+      				if (path == 0) { mark(4); return 100; }
+      				if (path == 1) return 101;
+      				else if (path == 2) return 102;
+      				else if (path == 3) { { mark(4); return 103; } }
+      				if (path == 4 || path == 5)
+      					if (path == 4) return 104;
+      					else return 105;
+      				for (uint256 i = 0; i < 3; i++) {
+      					if (path != 6) break;
+      					mark(5);
+      					if (i == 1) return 106;
+      				}
+      				for (; path == 7; ) return 107;
+      				while (path == 8) return 108;
+      				do { if (path == 9) return 109; } while (false);
+      				unchecked { if (path == 10) return path - 11 + 111; }
+      				if (path >= 11 && path <= 13) {
+      					try this.probe(path - 11) returns (uint256 value) {
+      						return value;
+      					} catch Error(string memory) {
+      						mark(6);
+      						return 112;
+      					} catch {
+      						mark(7);
+      						return 113;
+      					}
+      				}
+      				if (path == 14) mark(8);
+      				result = 999;
+      				if (path == 16) return 116;
+      			}
+      		}
+      	`
+      
+      	let original: Compiled
+      	let instrumented: Compiled
+      	beforeAll(() => {
+      		original = compileContract(ROUTER, 'Router')
+      		instrumented = compileContract(ROUTER, 'Router', { selector: 'route(uint256)', hooks: HOOKS })
+      	})
+      
+      	// `body` is what the original function traces, written out by hand from the source above.
+      	const cases: Array<[label: string, path: bigint, value: bigint, body: string]> = [
+      		['braced if', 0n, 100n, '34'],
+      		['unbraced if', 1n, 101n, '3'],
+      		['unbraced else-if', 2n, 102n, '3'],
+      		['nested bare block', 3n, 103n, '34'],
+      		['nested unbraced if', 4n, 104n, '3'],
+      		['dangling else', 5n, 105n, '3'],
+      		['return on a later for iteration', 6n, 106n, '355'],
+      		['unbraced for', 7n, 107n, '3'],
+      		['unbraced while', 8n, 108n, '3'],
+      		['do-while', 9n, 109n, '3'],
+      		['unchecked block keeps wrapping arithmetic', 10n, 110n, '3'],
+      		['try success', 11n, 77n, '3'],
+      		['catch Error', 12n, 112n, '36'],
+      		['catch-all', 13n, 113n, '37'],
+      		['fallthrough after an unbraced non-return branch', 14n, 999n, '38'],
+      		['fallthrough past a trailing conditional return', 15n, 999n, '3'],
+      		['trailing conditional return', 16n, 116n, '3'],
+      	]
+      
+      	test.each(cases)(
+      		'%s',
+      		async (_label, path, value, body) => {
+      			const plain = await install(original)
+      			expect(await plain.call('route', path)).toEqual({ data: value, reverted: false })
+      			expect(String(await plain.read('trace'))).toBe(body)
+      
+      			const hooked = await install(instrumented)
+      			expect(await hooked.call('route', path)).toEqual({ data: value, reverted: false })
+      			expect(String(await hooked.read('trace'))).toBe(`1${body}2`)
+      		},
+      		30_000,
+      	)
+      })
+      
+      describe('injectShadowAtEdges execution: invariants', () => {
+      	// `mint` over-credits on its early-return path only, which is what an invariant hook is meant to catch.
+      	const TOKEN = `
+      		// SPDX-License-Identifier: MIT
+      		pragma solidity ^0.8.30;
+      		contract Token {
+      			uint256 public totalSupply;
+      			function mint(uint256 amount, bool bonus) external returns (bool) {
+      				if (bonus) {
+      					totalSupply += amount + 1;
+      					return true;
+      				}
+      				totalSupply += amount;
+      				return true;
+      			}
+      		}
+      	`
+      
+      	test('after hooks see before locals and parameters, and a failed check rolls the call back', async () => {
+      		const token = await install(
+      			compileContract(TOKEN, 'Token', {
+      				selector: 'mint(uint256, bool)',
+      				hooks: {
+      					before: ['uint256 __before = totalSupply;', 'uint256 __expected = __before + amount;'],
+      					after: 'require(totalSupply == __expected, "supply");',
+      				},
+      			}),
+      		)
+      
+      		expect(await token.call('mint', 5n, false)).toEqual({ data: true, reverted: false })
+      		expect(await token.read('totalSupply')).toBe(5n)
+      
+      		expect((await token.call('mint', 7n, true)).reverted).toBe(true)
+      		expect(await token.read('totalSupply')).toBe(5n)
+      	}, 30_000)
+      })
+      
+      describe('injectShadowAtEdges execution: selectors', () => {
+      	const ENTRY = `
+      		// SPDX-License-Identifier: MIT
+      		pragma solidity ^0.8.30;
+      		contract Entry {
+      			uint256 public trace;
+      			function mark(uint256 digit) internal { trace = trace * 10 + digit; }
+      			constructor() { mark(3); }
+      			receive() external payable { mark(4); }
+      			fallback() external payable { mark(5); }
+      			function run(uint256) external { mark(6); }
+      			function run(address) external { mark(7); }
+      			function run(uint256[] calldata) external { mark(8); }
+      		}
+      	`
+      	const ADDRESS: Hex = `0x${'11'.repeat(20)}`
+      	const uninstrumented = { receive: '4', fallback: '5', uint: '6', address: '7', array: '8' }
+      
+      	const cases: Array<[selector: string, hooked: Partial<typeof uninstrumented>]> = [
+      		['receive', { receive: '142' }],
+      		['fallback', { fallback: '152' }],
+      		['run(uint)', { uint: '162' }],
+      		['run(address)', { address: '172' }],
+      		['run(uint256[])', { array: '182' }],
+      	]
+      
+      	test.each(cases)(
+      		'%s instruments that entry point and no other',
+      		async (selector, hooked) => {
+      			const contract = compileContract(ENTRY, 'Entry', { selector, hooks: HOOKS })
+      			// Pick overloads by ABI entry so that the call itself cannot be ambiguous.
+      			const overload = (type: string): Compiled => ({
+      				...contract,
+      				abi: contract.abi.filter((item) => item.name !== 'run' || item.inputs[0].type === type),
+      			})
+      			const traceOf = async (
+      				target: Compiled,
+      				act: (entry: Awaited<ReturnType<typeof install>>) => Promise<unknown>,
+      			) => {
+      				const entry = await install(target)
+      				await act(entry)
+      				return String(await entry.read('trace'))
+      			}
+      
+      			expect({
+      				receive: await traceOf(contract, (entry) => entry.send('0x', 1n)),
+      				fallback: await traceOf(contract, (entry) => entry.send('0xdeadbeef')),
+      				uint: await traceOf(overload('uint256'), (entry) => entry.call('run', 1n)),
+      				address: await traceOf(overload('address'), (entry) => entry.call('run', ADDRESS)),
+      				array: await traceOf(overload('uint256[]'), (entry) => entry.call('run', [1n, 2n])),
+      			}).toEqual({ ...uninstrumented, ...hooked })
+      		},
+      		30_000,
+      	)
+      
+      	test('constructor hooks run during deployment', async () => {
+      		const deployTrace = async (contract: Compiled) => {
+      			const client = createMemoryClient()
+      			const { createdAddress } = await client.tevmDeploy({
+      				abi: contract.abi,
+      				bytecode: contract.creationBytecode,
+      				addToBlockchain: true,
+      			} as any)
+      			const { data } = await client.tevmContract({
+      				to: createdAddress!,
+      				abi: contract.abi,
+      				functionName: 'trace',
+      			} as any)
+      			return String(data)
+      		}
+      
+      		expect(await deployTrace(compileContract(ENTRY, 'Entry'))).toBe('3')
+      		expect(await deployTrace(compileContract(ENTRY, 'Entry', { selector: 'constructor', hooks: HOOKS }))).toBe('132')
+      	}, 30_000)
+      })
+    </spec-file>
+
     <spec-file path="test/ast.spec.ts" format="typescript">
       import { beforeAll, describe, expect, test } from 'bun:test'
       import { readFileSync } from 'node:fs'
@@ -2234,6 +2512,20 @@
       		)
       	})
       
+      	test('records the solc version that ran and reuses it for the artifact AST', () => {
+      		const source = 'pragma solidity =0.8.29; contract Pinned { uint256 private value; }'
+      		const compiler = new Compiler({ cacheEnabled: false })
+      		const output = compiler.compileSources({ 'Pinned.sol': source }, { solcVersion: ALT_SOLC_VERSION })
+      		expect(output.hasCompilerErrors()).toBe(false)
+      
+      		const artifact = output.artifacts['Pinned.sol']!
+      		expect(artifact.solcVersion).toBe(ALT_SOLC_VERSION)
+      		expect(artifact.toJson().solcVersion).toBe(ALT_SOLC_VERSION)
+      		// validate() recompiles, and the pragma accepts only the recorded version.
+      		expect(() => artifact.ast!.validate()).not.toThrow()
+      		expect(compiler.compileSource(INLINE_SOURCE).artifact?.solcVersion).toBe(DEFAULT_SOLC_VERSION)
+      	})
+      
       	test('per-call overrides referencing missing solc versions throw and keep state intact', () => {
       		const compiler = new Compiler({ cacheEnabled: false })
       		expect(() => compiler.compileSource(INLINE_SOURCE, { solcVersion: '999.0.0' })).toThrowErrorMatchingInlineSnapshot(
@@ -2943,20 +3235,34 @@
       			settings: { compilationTarget: { [sourceName]: 'Counter' }, optimizer: { enabled: false, runs: 200 } },
       		}
       		let whatsabiResult: whatsabi.loaders.ContractResult
+      		let sources: whatsabi.loaders.ContractSources | undefined
       		beforeAll(async () => {
-      			const fetch = spyOn(globalThis, 'fetch').mockResolvedValue(
-      				Response.json({
-      					files: [
-      						{ name: 'metadata.json', content: JSON.stringify(metadata) },
-      						{ name: sourceName, path: sourceName, content: source },
-      					],
-      				}),
-      			)
+      			const endpoint = `https://sourcify.dev/server/v2/contract/1/${address}`
+      			const fetch = spyOn(globalThis, 'fetch')
+      				.mockResolvedValueOnce(
+      					Response.json({
+      						match: 'exact_match',
+      						abi: metadata.output.abi,
+      						compilation: {
+      							name: metadata.settings.compilationTarget[sourceName],
+      							compilerVersion: metadata.compiler.version,
+      							compilerSettings: metadata.settings,
+      						},
+      						metadata,
+      					}),
+      				)
+      				.mockResolvedValueOnce(Response.json({ sources: { [sourceName]: { content: source } } }))
+      				.mockRejectedValue(new Error('Unexpected Sourcify request'))
       			try {
       				const loader = new whatsabi.loaders.MultiABILoader([new whatsabi.loaders.SourcifyABILoader({ chainId: 1 })])
       				whatsabiResult = await loader.getContract(address)
       				expect(whatsabiResult.ok).toBe(true)
-      				expect(fetch.mock.calls.map(([url]) => url)).toEqual([`https://sourcify.dev/server/files/1/${address}`])
+      				expect(fetch.mock.calls).toHaveLength(1)
+      				sources = await whatsabiResult.getSources?.()
+      				expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      					`${endpoint}?fields=abi%2Ccompilation%2Cmetadata`,
+      					`${endpoint}?fields=sources`,
+      				])
       			} finally {
       				fetch.mockRestore()
       			}
@@ -2972,14 +3278,14 @@
       		})
       
       		test('Create an Ast instance out of a verified contract', async () => {
-      			const solcSettings = whatsabiResult.loaderResult.settings
+      			const solcSettings = whatsabiResult.loaderResult.compilation.compilerSettings
       			const compilerVersion = whatsabiResult.compilerVersion?.split('+')[0]
       			if (compilerVersion && !Compiler.isSolcVersionInstalled(compilerVersion)) {
       				await Compiler.installSolcVersion(compilerVersion)
       			}
       
       			const ast = new Ast({
-      				solcLanguage: whatsabiResult.loaderResult.language === 'Solidity' ? 'solidity' : 'yul',
+      				solcLanguage: whatsabiResult.loaderResult.metadata.language === 'Solidity' ? 'solidity' : 'yul',
       				solcVersion: compilerVersion,
       				solcSettings: {
       					evmVersion: solcSettings.evmVersion,
@@ -2989,7 +3295,6 @@
       				},
       				instrumentedContract: whatsabiResult.name ?? undefined,
       			})
-      			const sources = await whatsabiResult.getSources?.()
       			const verifiedSource = sources?.find((file) => file.path === sourceName)
       			if (!verifiedSource) throw new Error(`Missing ${sourceName} in the Sourcify response`)
       			ast.fromSource(verifiedSource.content)

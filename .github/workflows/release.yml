@@ -10,7 +10,6 @@ concurrency: ${{ github.workflow }}-${{ github.ref }}
 permissions:
   contents: write
   pull-requests: write
-  id-token: write
 
 jobs:
   release:
@@ -24,13 +23,14 @@ jobs:
 
       - uses: ./.github/actions/setup
 
-      - name: Handle release pull request or publish to npm
+      # Keep publication disabled until the platform tarballs pass clean-install
+      # and compilation tests on every supported target.
+      - name: Open or update the version pull request
         if: hashFiles('.changeset/pre.json') == ''
         uses: changesets/action@v1
         with:
           title: "chore: Version packages 🔖"
           commit: "chore: Version packages 🔖"
-          publish: pnpm release:publish
           version: pnpm release:version
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

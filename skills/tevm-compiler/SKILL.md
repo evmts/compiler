@@ -22,7 +22,7 @@ Run `npm view @tevm/compiler repository.directory`. While it prints `bundler-pac
 
 ## Build the checkout
 
-Needs Rust stable, Node.js 22 or later and pnpm 10.28.2.
+CI builds with Rust stable, Node.js 26.15.1 and pnpm 12.30.1. It uses Bun 1.4.5 for the test suite.
 
 ```bash
 pnpm install --frozen-lockfile

@@ -37,8 +37,8 @@ const rustAndFullSuite = CiJob.make("rust-and-full-suite", {
   needs: ["js-lint-and-types"],
   steps: [
     {
-      name: "rust-checks-if-cargo-present",
-      run: "if command -v cargo >/dev/null 2>&1; then cargo fmt --all -- --check && cargo clippy --locked --all-targets && cargo test --locked; else echo 'SKIP: cargo not installed in sandbox container'; fi",
+      name: "provision-compilers-and-check-if-cargo-present",
+      run: "bash scripts/test-native.sh --lint",
       timeoutSeconds: 480,
     },
   ],

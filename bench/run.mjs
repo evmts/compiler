@@ -3,8 +3,9 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
+import { contractSnapshot } from '../scripts/compilation.mjs'
+import { register } from './harness.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const repoRoot = join(__dirname, '..')
@@ -26,89 +27,65 @@ const inlineSource = readFileSync(join(FIXTURES_DIR, 'contracts/InlineExample.so
 const functionFragment = readFileSync(join(FIXTURES_DIR, 'fragments/function_fragment.sol'), 'utf8')
 const functionFragmentOverride = readFileSync(join(FIXTURES_DIR, 'fragments/function_fragment_override.sol'), 'utf8')
 
-function percentile(sorted, p) {
-	if (sorted.length === 0) return 0
-	const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))
-	return sorted[idx]
-}
-
-function register(name, warmupRuns, sampleRuns, fn) {
-	const expected = fn()
-	const run = () => assert.deepEqual(fn(), expected)
-
-	for (let w = 0; w < warmupRuns; w++) {
-		run()
-	}
-	const samplesMs = []
-	return { sampleRuns, sample, report }
-	function sample() {
-		const started = performance.now()
-		run()
-		const elapsed = performance.now() - started
-		samplesMs.push(elapsed)
-	}
-	function report() {
-		const totalMs = samplesMs.reduce((a, b) => a + b, 0)
-		samplesMs.sort((a, b) => a - b)
-		return {
-			name,
-			warmupRuns,
-			sampleRuns,
-			meanMs: totalMs / sampleRuns,
-			iqrMs: percentile(samplesMs, 75) - percentile(samplesMs, 25),
-			p50Ms: percentile(samplesMs, 50),
-			p95Ms: percentile(samplesMs, 95),
-			p99Ms: percentile(samplesMs, 99),
-			opsPerSec: totalMs > 0 ? (sampleRuns * 1000) / totalMs : 0,
-		}
-	}
-}
-
-function compileAndCheck(compiler) {
-	const output = compiler.compileSources(sources)
-	assert.equal(output.hasCompilerErrors(), false, JSON.stringify(output.diagnostics))
-	const contracts = Object.assign({}, ...Object.values(output.artifacts).map((artifact) => artifact.contracts))
-	const bytecode = [contracts.Counter.deployedBytecode.hex, contracts.Greeter.deployedBytecode.hex]
-	for (const hex of bytecode) assert.match(hex, /^0x[\da-f]+$/)
-	return bytecode
+function inspectUnit(unit) {
+	assert.ok(Array.isArray(unit.nodes) && unit.nodes.length > 0)
+	return unit
 }
 
 const root = mkdtempSync(join(tmpdir(), 'tevm-compiler-bench-'))
 try {
-	const uncached = Compiler.fromRoot(root, { cacheEnabled: false, solcVersion: SOLC_VERSION, solcSettings: { metadata: { bytecodeHash: 'none' } } })
-	const cached = Compiler.fromRoot(root, { cacheEnabled: true, solcVersion: SOLC_VERSION, solcSettings: { metadata: { bytecodeHash: 'none' } } })
-	const expectedUncached = compileAndCheck(uncached)
-	assert.deepEqual(compileAndCheck(cached), expectedUncached)
+	const options = { solcVersion: SOLC_VERSION, solcSettings: { metadata: { bytecodeHash: 'none' } } }
+	const uncached = Compiler.fromRoot(root, { ...options, cacheEnabled: false })
+	const cached = Compiler.fromRoot(root, { ...options, cacheEnabled: true })
+	const names = ['Counter', 'Greeter']
+	const expected = contractSnapshot(uncached.compileSources(sources), names)
+	assert.deepEqual(contractSnapshot(cached.compileSources(sources), names), expected)
 
 	const workloads = [
-		register('Solidity compile (2 files, uncached)', smoke ? 1 : 3, smoke ? 4 : 12, () => {
-			assert.deepEqual(compileAndCheck(uncached), expectedUncached)
-		}),
-		register('Solidity compile (2 files, warm cache)', smoke ? 2 : 5, smoke ? 8 : 30, () => {
-			assert.deepEqual(compileAndCheck(cached), expectedUncached)
-		}),
-		register('AST stitch (Safe + Replace + validate)', smoke ? 1 : 3, smoke ? 4 : 12, () => {
-			const ast = new Ast({ solcVersion: SOLC_VERSION })
-				.fromSource(inlineSource)
-				.injectShadow(functionFragment)
-				.injectShadow(functionFragmentOverride, { resolveConflictStrategy: 'replace' })
-				.validate()
-			const unit = ast.sourceUnit()
-			assert.ok(Array.isArray(unit.nodes) && unit.nodes.length > 0)
-			return unit
-		}),
-		register('AST instrument (edge hooks + validate)', smoke ? 1 : 3, smoke ? 4 : 12, () => {
-			const ast = new Ast({ solcVersion: SOLC_VERSION })
-				.fromSource(inlineSource)
-				.injectShadowAtEdges('get()', {
-					before: 'uint256 __checkpoint = stored;',
-					after: 'require(stored >= __checkpoint);',
-				})
-				.validate()
-			const unit = ast.sourceUnit()
-			assert.ok(Array.isArray(unit.nodes) && unit.nodes.length > 0)
-			return unit
-		}),
+		register(
+			'Solidity compile (2 files, uncached)',
+			smoke ? 1 : 3,
+			smoke ? 4 : 12,
+			() => uncached.compileSources(sources),
+			(output) => contractSnapshot(output, names),
+			{ expected },
+		),
+		register(
+			'Solidity compile (2 files, warm cache)',
+			smoke ? 2 : 5,
+			smoke ? 8 : 30,
+			() => cached.compileSources(sources),
+			(output) => contractSnapshot(output, names, { cacheHit: true }),
+			{ expected },
+		),
+		register(
+			'AST stitch (Safe + Replace + validate)',
+			smoke ? 1 : 3,
+			smoke ? 4 : 12,
+			() =>
+				new Ast({ solcVersion: SOLC_VERSION })
+					.fromSource(inlineSource)
+					.injectShadow(functionFragment)
+					.injectShadow(functionFragmentOverride, { resolveConflictStrategy: 'replace' })
+					.validate()
+					.sourceUnit(),
+			inspectUnit,
+		),
+		register(
+			'AST instrument (edge hooks + validate)',
+			smoke ? 1 : 3,
+			smoke ? 4 : 12,
+			() =>
+				new Ast({ solcVersion: SOLC_VERSION })
+					.fromSource(inlineSource)
+					.injectShadowAtEdges('get()', {
+						before: 'uint256 __checkpoint = stored;',
+						after: 'require(stored >= __checkpoint);',
+					})
+					.validate()
+					.sourceUnit(),
+			inspectUnit,
+		),
 	]
 
 	for (let i = 0; i < Math.max(...workloads.map((w) => w.sampleRuns)); i++) {

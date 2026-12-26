@@ -52,8 +52,9 @@ pnpm install --frozen-lockfile
 pnpm nx run compiler:build
 pnpm nx run compiler:post-build
 
-# Run lint, format check, build, and full test suite
-pnpm all
+# Run workspace checks, then pnpm all and the generated documentation drift check
+pnpm run test:workspace
+node scripts/check-generated.mjs --all
 
 # Run Rust property-based fuzzing & formal AST/contract invariant suites (512+ cases each)
 pnpm run test:fuzz
@@ -65,11 +66,11 @@ node bench/run.mjs --smoke
 
 ### Verification, Fuzzing & Formal Invariants
 
-- **Rust `proptest` invariant suites (`pnpm run test:fuzz` / `cargo test --locked proptest`)**: 512+ randomized test cases per property verifying:
+- **Rust `proptest` invariant suites** run as part of the full locked Rust suite with `pnpm run test:fuzz`. It runs 512+ randomized cases per property covering
   - `ast/stitcher.rs`: canonical syntax-AST signature matching (`uint`/`uint256` & `int`/`int256` aliasing, metadata invariance, overload preservation, `Safe`/`Replace` conflict resolution, and global AST node ID uniqueness).
   - `ast/instrumenter.rs`: control-flow AST instrumentation invariants across arbitrary nested `Block`, `UncheckedBlock`, `IfStatement`, `ForStatement`, `WhileStatement`, `DoWhileStatement`, and `TryStatement` trees (exact pre-return hook coverage, single-statement branch wrapping, return-count preservation, unique fresh ID allocation, `ensure_block` idempotence, and sound/complete `InlineAssembly` rejection).
   - `ast/utils.rs`: tree-preserving contiguous AST node ID renumbering.
-  - `contract/mod.rs`: `JsContract` copy-on-write immutability across chained `with_*` updates, `ContractBytecode` hex/bytes bijection & malformed-hex rejection, and `ContractState` JSON + `immutableReferences` round-trips.
+  - `contract/mod.rs` and `contract/core.rs`: `JsContract` copy-on-write immutability across chained `with_*` updates, `ContractBytecode` hex/bytes bijection & malformed-hex rejection, and `ContractState` JSON + `immutableReferences` round-trips.
 - **Benchmarks (`bench/run.mjs`)**: measures warmup-stabilized p50/p95/p99 latency and ops/sec for uncached & warm-cache Solidity compilation, `Ast.injectShadow` (`Safe` + `Replace`), and `Ast.injectShadowAtEdges` instrumentation.
 
 ### More Documentation
@@ -97,7 +98,7 @@ npx skills add evmts/compiler --skill tevm-compiler
 | Gate | Reproduce | Scope |
 | --- | --- | --- |
 | Formal and memory audit | `bash scripts/verify.sh` | 4 Lean theorems and 4 Z3 models, source pins, drift injection and 27-module [memory review](MEMORY.md) |
-| Rust properties | `cargo test --locked` | Tree renumbering, replacement snapshots, instrumentation and contract values |
+| Rust properties | `pnpm run test:fuzz` | Tree renumbering, replacement snapshots, instrumentation and contract values |
 | Solidity differential | `node scripts/fuzz.mjs` | Seeded valid and malformed inputs through cached and uncached native builds |
 | Benchmarks | `node bench/run.mjs --json` | Interleaved compile, stitch and instrumentation with output equality, percentiles and IQR |
 
@@ -105,4 +106,4 @@ Build the native binding before running Node workloads. Formal models cover
 selected algorithms under their stated assumptions. Source pins trigger review
 when implementations change and do not prove model equivalence.
 
-Cache comparisons disable the Solidity metadata hash because virtual source paths differ. The entire resulting deployed bytecode must match.
+Cache comparisons disable the Solidity metadata hash because virtual source paths differ. Successful fuzz cases must return matching creation and deployed bytecode and ABI on replay, including after reopening the cache. Warm benchmark samples must also show that compilation was skipped. Timings exclude result checks.

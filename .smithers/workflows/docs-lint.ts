@@ -12,7 +12,7 @@ const postBuildIdempotency = CiJob.make("post-build-idempotency", {
     },
     {
       name: "double-run-post-build-and-drift-check",
-      run: "node -e 'const crypto = require(\"node:crypto\"); const fs = require(\"node:fs\"); const cp = require(\"node:child_process\"); const targets = [\"libs/compiler/build/index.d.ts\", \"libs/compiler/build/llms.txt\"]; const snap = () => Object.fromEntries(targets.map((f) => [f, crypto.createHash(\"sha256\").update(fs.readFileSync(f)).digest(\"hex\")])); const before = snap(); const runPost = () => cp.execSync(\"pnpm run build:copy-types && pnpm run build:dts && pnpm run build:typecheck && pnpm run build:docs\", { cwd: \"libs/compiler\", stdio: \"inherit\" }); runPost(); const after1 = snap(); runPost(); const after2 = snap(); for (const f of targets) { if (after1[f] !== after2[f]) { console.error(\"NON-IDEMPOTENT post-build on\", f); process.exit(1); } if (before[f] !== after1[f]) { console.error(\"DRIFT detected in committed\", f); process.exit(1); } } console.log(\"post-build double-run idempotency and zero index.d.ts/llms.txt drift verified\");'",
+      run: "node scripts/check-generated.mjs",
       timeoutSeconds: 240,
     },
   ],
@@ -27,8 +27,8 @@ const compilerTests = CiJob.make("compiler-tests", {
       timeoutSeconds: 180,
     },
     {
-      name: "native-tests-if-cargo-present",
-      run: "if command -v cargo >/dev/null 2>&1; then cargo test --locked; else echo 'SKIP: cargo not installed in sandbox container'; fi",
+      name: "provision-compilers-and-test-if-cargo-present",
+      run: "bash scripts/test-native.sh",
       timeoutSeconds: 480,
     },
   ],
