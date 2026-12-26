@@ -49,3 +49,10 @@ test('only a new version on main with no pending changesets is a publication can
 	await assert.rejects(releaseMode(main, [], { ...manifest, name: '@tevm/compiler' }, status(404)), /identity/)
 	await assert.rejects(releaseMode(main, [], { ...manifest, version: '0.0.0' }, status(404)), /version/)
 })
+
+test('versions a pending changeset on main from the placeholder version', async () => {
+	const main = { GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'push' }
+	const manifest = { name: '@tevm/compiler-rs', version: '0.0.0' }
+	const registry = () => assert.fail('Versioning must not query the registry')
+	assert.equal(await releaseMode(main, ['release.md'], manifest, registry), 'version')
+})
