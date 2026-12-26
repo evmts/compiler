@@ -38,7 +38,7 @@ if (output.hasCompilerErrors()) {
 }
 ```
 
-The workspace package is `@tevm/compiler-rs` 0.0.0. Check availability with `npm view @tevm/compiler-rs version`. Until publication, build this checkout and import `./libs/compiler/build/index.js` instead. The existing `@tevm/compiler` package provides bundler helpers. Check its source with `npm view @tevm/compiler repository.directory`.
+The workspace package is `@tevm/compiler-rs` 0.0.1. Check availability with `npm view @tevm/compiler-rs version`. Until publication, build this checkout and import `./libs/compiler/build/index.js` instead. The existing `@tevm/compiler` package provides bundler helpers. Check its source with `npm view @tevm/compiler repository.directory`.
 
 ## Development
 
