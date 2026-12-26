@@ -13,7 +13,7 @@ Use `import { Compiler } from '@tevm/compiler-rs'` after publication. Check avai
 
 | | npm `@tevm/compiler` | checkout of `evmts/compiler` |
 | --- | --- | --- |
-| Version | `1.0.0-next.148` on 2026-12-07 | `@tevm/compiler-rs` 0.0.0 |
+| Version | `1.0.0-next.148` on 2026-12-07 | `@tevm/compiler-rs` 0.0.1 |
 | Source | `evmts/tevm-monorepo`, `bundler-packages/compiler` | `libs/compiler` in this repository |
 | Exports | `resolveArtifacts`, `resolveArtifactsSync` | `Ast`, `CompileOutput`, `Compiler`, `Contract`, `SourceArtifacts` |
 | Runs on | JavaScript and solc-js | a native binary that you build with Rust |
