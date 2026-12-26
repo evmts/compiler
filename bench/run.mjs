@@ -75,8 +75,16 @@ function compileAndCheck(compiler) {
 
 const root = mkdtempSync(join(tmpdir(), 'tevm-compiler-bench-'))
 try {
-	const uncached = Compiler.fromRoot(root, { cacheEnabled: false, solcVersion: SOLC_VERSION, solcSettings: { metadata: { bytecodeHash: 'none' } } })
-	const cached = Compiler.fromRoot(root, { cacheEnabled: true, solcVersion: SOLC_VERSION, solcSettings: { metadata: { bytecodeHash: 'none' } } })
+	const uncached = Compiler.fromRoot(root, {
+		cacheEnabled: false,
+		solcVersion: SOLC_VERSION,
+		solcSettings: { metadata: { bytecodeHash: 'none' } },
+	})
+	const cached = Compiler.fromRoot(root, {
+		cacheEnabled: true,
+		solcVersion: SOLC_VERSION,
+		solcSettings: { metadata: { bytecodeHash: 'none' } },
+	})
 	const expectedUncached = compileAndCheck(uncached)
 	assert.deepEqual(compileAndCheck(cached), expectedUncached)
 
@@ -120,7 +128,7 @@ try {
 	if (jsonOut) {
 		console.log(JSON.stringify({ smoke, solcVersion: SOLC_VERSION, results }, null, 2))
 	} else {
-		console.log(`@tevm/compiler benchmark suite (solc=${SOLC_VERSION}, mode=${smoke ? 'smoke' : 'full'})`)
+		console.log(`@tevm/compiler-rs benchmark suite (solc=${SOLC_VERSION}, mode=${smoke ? 'smoke' : 'full'})`)
 		console.log(
 			'workload'.padEnd(42) +
 				'IQR (ms)'.padStart(12) +

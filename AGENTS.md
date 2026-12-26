@@ -4,9 +4,9 @@
 # Agent Onboarding
 
 - **VCS:** Use **Jujutsu (`jj`)** for all repository operations (`jj status`, `jj diff`, `jj describe`, `jj git fetch`, `jj git push`). Never invoke raw `git` commands directly.
-- **Project scope:** Maintain `@tevm/compiler`, a Rust + N-API compiler bridge consumed from Node.js/Bun. Core exports live in `libs/compiler/build/index.{js,d.ts}` after running the Nx build.
+- **Project scope:** Maintain `@tevm/compiler-rs`, a Rust + N-API compiler bridge consumed from Node.js/Bun. Core exports live in `libs/compiler/build/index.{js,d.ts}` after running the Nx build.
 - **Workspace layout:** Use `pnpm nx graph --focus=compiler` to visualise dependencies. The active package is `libs/compiler`, with tests under `libs/compiler/test/` (fixtures in `libs/compiler/test/fixtures/`) and reproducible benchmarks in `bench/run.mjs`.
-- **Environment:** CI uses Node 22+, pnpm 10.28.2, Bun 1.4.1, and Rust stable (`rustfmt`, `clippy`). Install `solc` 0.8.29 and 0.8.30 in the `svm` cache and put `vyper` 0.4.3 on `PATH` before running the full suite.
+- **Environment:** CI uses Node 22+, pnpm 12.30.1, Bun 1.4.5, and Rust stable (`rustfmt`, `clippy`). Install `solc` 0.8.29 and 0.8.30 in the `svm` cache and put `vyper` 0.4.3 on `PATH` before running the full suite.
 - **Common commands:**
   - Install deps: `pnpm install --frozen-lockfile`
   - Build native bindings: `pnpm nx run compiler:build`

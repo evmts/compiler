@@ -1,12 +1,12 @@
-# @tevm/compiler
+# @tevm/compiler-rs
 
 Rust + N-API bindings that expose Foundry's multi-language compiler (Solidity, Yul, Vyper) to JavaScript and Bun runtimes. The package ships with helpers for AST instrumentation, contract state objects with convenient types, and project-aware builds (Foundry, Hardhat, or from a custom root). This allows any project to benefit from Foundry's compiler stack and caching capabilities in a custom structure. This includes caching inline sources.
 
 ## Quick Start
 
 1. **Install toolchains**
-   - Node.js 22 and pnpm 10.28.2
-   - Bun 1.4.1 for the JavaScript integration suite
+   - Node.js 22 or later and pnpm 12.30.1
+   - Bun 1.4.5 for the JavaScript integration suite
    - Rust stable with `rustfmt` and `clippy`
    - Install `solc` 0.8.29 and 0.8.30 with `svm install 0.8.29` and `svm install 0.8.30`. Once the bindings are built, `Compiler.installSolcVersion(version)` also installs them.
    - Install `vyper` 0.4.3 on your `PATH` for the full suite. The Solidity and Yul APIs can run without it.
@@ -31,13 +31,13 @@ Rust + N-API bindings that expose Foundry's multi-language compiler (Solidity, Y
 ## Usage
 
 - Feed `libs/compiler/build/llms.txt` to your favourite LLM and ask how to adapt the compiler for your workflow—the bundle includes the public API surface, curated `.d.ts`, and executable specs.
-- The examples use the `@tevm/compiler` import name. To run them against this checkout, import the generated `libs/compiler/build/index.js` after `post-build`.
+- The examples use the `@tevm/compiler-rs` import name. To run them against this checkout, import the generated `libs/compiler/build/index.js` after `post-build`.
 - You will also find realistic use cases in [test/integrations.spec.ts](test/integrations.spec.ts).
 
 ### Compile inline sources
 
 ```ts
-import { Compiler } from '@tevm/compiler'
+import { Compiler } from '@tevm/compiler-rs'
 
 await Compiler.installSolcVersion('0.8.30')
 
@@ -70,7 +70,7 @@ With caching enabled, synthetic projects store inline inputs under `.tevm/virtua
 ### Target existing projects
 
 ```ts
-import { Compiler } from '@tevm/compiler'
+import { Compiler } from '@tevm/compiler-rs'
 import { join } from 'node:path'
 
 // Reuse foundry.toml configuration, remappings, and cache directories.
@@ -101,7 +101,7 @@ const inlineSnapshot = syntheticCompiler.compileSource('contract Foo { }')
 ### Manipulate ASTs for shadowing contracts
 
 ```ts
-import { Ast, Compiler } from '@tevm/compiler'
+import { Ast, Compiler } from '@tevm/compiler-rs'
 
 await Compiler.installSolcVersion('0.8.30')
 
@@ -172,7 +172,7 @@ AST helpers only support Solidity targets; requests for other languages throw wi
 ### Contract snapshots
 
 ```ts
-import { Contract } from '@tevm/compiler'
+import { Contract } from '@tevm/compiler-rs'
 
 const counter = Contract.fromSolcContractOutput('Counter', artifact)
 	.withAddress('0xabc...')
@@ -227,7 +227,16 @@ Useful sub-targets:
 
 ## Release Status
 
-`pnpm build:release` builds optimized native bindings for the current platform. Changesets versions the workspace package in `libs/compiler` (`@compiler/compiler`, configured with `"access": "public"` and private root `@compiler/source` excluded). A standalone npm release still needs confirmation of the final npm package identity (`@compiler/compiler` vs `@evmts/compiler` vs `@tevm/compiler`), npm OIDC Trusted Publishing setup, a multi-platform N-API build/publish workflow, and an install test of the resulting tarballs.
+The release workflow targets native Node bindings for glibc Linux and macOS on x64 and ARM64, plus Windows x64. Use Node.js 22 or newer. The other development targets in the N-API configuration do not ship in the npm tarball.
+
+Build a local checkout with the quick start above. For a release candidate, install the verified `compiler.tgz` in an empty directory and run:
+
+```sh
+npm install --save-exact ./compiler.tgz
+node -e "const {Compiler}=require('@tevm/compiler-rs'); console.log(typeof Compiler)"
+```
+
+Expected output is `function`. If the native binding fails to load, confirm the OS and architecture are supported and use the complete release tarball. A source checkout needs the native build first. After publication, install the verified version with `npm install --save-exact @tevm/compiler-rs@<version>`. This package does not replace the separate `@tevm/compiler` bundler helper.
 
 The `libs/compiler/build/llms.txt` bundle is regenerated automatically during `post-build` so AI assistants stay in sync with the public surface.
 

@@ -1,4 +1,4 @@
-# `@tevm/compiler`
+# `@tevm/compiler-rs`
 
 [![CI](https://github.com/evmts/compiler/actions/workflows/ci.yml/badge.svg)](https://github.com/evmts/compiler/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -10,7 +10,7 @@ Rust + N-API bindings that expose Foundry's multi-language compiler stack (**Sol
 ## Quick Start
 
 ```ts
-import { Compiler } from '@tevm/compiler'
+import { Compiler } from '@tevm/compiler-rs'
 
 await Compiler.installSolcVersion('0.8.30')
 
@@ -38,7 +38,7 @@ if (output.hasCompilerErrors()) {
 }
 ```
 
-**Not on npm yet.** This package is `@compiler/compiler` 0.0.0 in [`libs/compiler/`](libs/compiler/) and has not been published; its npm name is not final. `npm install @tevm/compiler` installs `1.0.0-next.148`, a different library from `evmts/tevm-monorepo` (`bundler-packages/compiler`) that exports `resolveArtifacts` and `resolveArtifactsSync` and has no `Compiler` class. Check with `npm view @tevm/compiler repository.directory`. To run the example above, build this checkout (see [Development](#development)) and import `libs/compiler/build/index.js` in place of `@tevm/compiler`.
+The workspace package is `@tevm/compiler-rs` 0.0.0. Check availability with `npm view @tevm/compiler-rs version`. Until publication, build this checkout and import `./libs/compiler/build/index.js` instead. The existing `@tevm/compiler` package provides bundler helpers. Check its source with `npm view @tevm/compiler repository.directory`.
 
 ## Development
 

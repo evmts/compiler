@@ -1,5 +1,5 @@
 ---
-"@compiler/compiler": patch
+"@tevm/compiler-rs": patch
 ---
 
 Initial release.

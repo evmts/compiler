@@ -1,6 +1,6 @@
 # LLM Context Guide (For Language Models Only)
 
-This repository hosts `@tevm/compiler`, a Rust + N-API bridge that surfaces Foundry's Solidity/Yul/Vyper compiler stack to JavaScript and Bun. The public API lives in `libs/compiler/build/index.js` (with types in `index.d.ts`) and exposes:
+This repository hosts `@tevm/compiler-rs`, a Rust + N-API bridge that surfaces Foundry's Solidity/Yul/Vyper compiler stack to JavaScript and Bun. The public API lives in `libs/compiler/build/index.js` (with types in `index.d.ts`) and exposes:
 
 - `Compiler` – synchronous bindings for compiling inline strings, AST objects, on-disk files, or full Foundry/Hardhat projects.
 - `Ast` – helpers for parsing Solidity sources, injecting fragment code (a.k.a. "shadow" snippets), and returning stitched `SourceUnit` trees ready for recompilation.

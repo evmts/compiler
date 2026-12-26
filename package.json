@@ -10,8 +10,7 @@
     "build:release": "pnpm all --configuration=production",
     "lint": "nx run-many -t lint format",
     "release:init": "changeset",
-    "release:version": "changeset version",
-    "release:publish": "changeset publish",
+    "release:version": "changeset version && node scripts/release-version.mjs",
     "test": "nx run-many -t test",
     "test:fuzz": "cargo test --locked proptest"
   },

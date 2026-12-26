@@ -4,33 +4,164 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
 
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 
 permissions:
-  contents: write
-  pull-requests: write
-  id-token: write
+  contents: read
 
 jobs:
-  release:
-    name: Version 🔖
-    if: github.repository == 'evmts/compiler'
+  plan:
+    if: >-
+      github.repository == 'evmts/compiler' &&
+      (github.event_name != 'pull_request' || github.head_ref == 'changeset-release/main')
+    runs-on: ubuntu-24.04
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.15.1'
+      - run: node --test scripts/check-release.test.mjs
+      - id: plan
+        run: node scripts/release-mode.mjs >> "$GITHUB_OUTPUT"
+
+  version:
+    needs: plan
+    if: needs.plan.outputs.mode == 'version' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      contents: write
+      pull-requests: write
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-
       - uses: ./.github/actions/setup
-
-      - name: Handle release pull request or publish to npm
-        if: hashFiles('.changeset/pre.json') == ''
-        uses: changesets/action@v1
+      - uses: changesets/action@v1
         with:
           title: "chore: Version packages 🔖"
           commit: "chore: Version packages 🔖"
-          publish: pnpm release:publish
           version: pnpm release:version
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  native:
+    needs: plan
+    if: needs.plan.outputs.mode == 'preview' || needs.plan.outputs.mode == 'release'
+    strategy:
+      fail-fast: false
+      matrix: &platforms
+        include:
+          - { runner: ubuntu-24.04, binding: linux-x64-gnu }
+          - { runner: ubuntu-24.04-arm, binding: linux-arm64-gnu }
+          - { runner: macos-15, binding: darwin-arm64 }
+          - { runner: macos-15-intel, binding: darwin-x64 }
+          - { runner: windows-2025, binding: win32-x64-msvc }
+    runs-on: ${{ matrix.runner }}
+    env:
+      NX_DAEMON: 'false'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: dtolnay/rust-toolchain@stable
+      - run: pnpm nx run compiler:build --configuration=production --skip-nx-cache
+      - name: Generate release declarations and API reference
+        if: matrix.binding == 'linux-x64-gnu'
+        working-directory: libs/compiler
+        run: pnpm run build:copy-types && pnpm run build:dts && pnpm run build:typecheck && pnpm run build:docs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.binding }}
+          path: libs/compiler/build/${{ matrix.binding == 'linux-x64-gnu' && '*' || format('compiler.{0}.node', matrix.binding) }}
+          if-no-files-found: error
+
+  pack:
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.15.1'
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: libs/compiler/build
+      - name: Package all supported platforms together
+        working-directory: libs/compiler
+        run: |
+          file=$(npm pack --ignore-scripts --silent)
+          mv "$file" ../../compiler.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compiler
+          path: compiler.tgz
+          if-no-files-found: error
+
+  smoke:
+    needs: pack
+    strategy:
+      matrix: *platforms
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.15.1'
+      - uses: actions/download-artifact@v5
+        with:
+          name: compiler
+      - if: matrix.binding == 'linux-x64-gnu'
+        run: bash -e scripts/install-solc.sh
+      - name: Install the tarball outside the workspace
+        shell: bash
+        run: |
+          consumer=$(mktemp -d)
+          cp scripts/smoke-release.cjs compiler.tgz "$consumer/"
+          (cd "$consumer" && npm init -y && npm install --offline --ignore-scripts --no-audit --no-fund ./compiler.tgz)
+          node scripts/check-release.mjs "$consumer"
+          (cd "$consumer" && node smoke-release.cjs ${{ matrix.binding == 'linux-x64-gnu' && '--compile' || '' }})
+
+  publish:
+    needs: [plan, smoke]
+    if: needs.plan.outputs.mode == 'release' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.15.1'
+      - uses: actions/download-artifact@v5
+        with:
+          name: compiler
+      - uses: actions/checkout@v7
+        with:
+          path: source
+          persist-credentials: false
+      - name: Publish the tested tarball through npm trusted publishing
+        run: npm publish ./compiler.tgz --access public --provenance
+      - name: Check the exact registry version from an empty consumer
+        run: |
+          version=$(node -p 'require("./source/libs/compiler/package.json").version')
+          consumer=$(mktemp -d)
+          cp source/scripts/smoke-release.cjs "$consumer/"
+          (cd "$consumer" && npm init -y && npm install --ignore-scripts --no-audit --no-fund --save-exact "@tevm/compiler-rs@$version")
+          (cd source && node scripts/check-release.mjs "$consumer")
+          bash -e source/scripts/install-solc.sh
+          (cd "$consumer" && node smoke-release.cjs --compile)
