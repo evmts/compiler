@@ -13,13 +13,16 @@ test('rejects incomplete native releases, wrong versions and bundler name collis
 	writeManifest('@tevm/compiler-rs')
 	const build = join(dir, 'build')
 	mkdirSync(build)
-	for (const name of ['index.js', 'index.d.ts']) writeFileSync(join(build, name), 'fixture')
+	const files = ['index.js', 'index.d.ts', ...bindings.map((target) => `compiler.${target}.node`)]
+	for (const name of files) writeFileSync(join(build, name), 'fixture')
 	const check = () => checkPackage(dir, '0.0.1')
-	for (const target of bindings) {
-		assert.throws(check, /ENOENT/)
-		const file = join(build, `compiler.${target}.node`)
+	check()
+	for (const name of files) {
+		const file = join(build, name)
+		rmSync(file)
+		assert.throws(check, { code: 'ENOENT', path: file })
 		writeFileSync(file, '')
-		assert.throws(check, /Missing or empty/)
+		assert.throws(check, { message: `Missing or empty ${file}` })
 		writeFileSync(file, 'fixture')
 	}
 	check()

@@ -34,7 +34,7 @@ const output = compiler.compileSources({
 if (output.hasCompilerErrors()) {
   console.error(output.diagnostics)
 } else {
-  console.log(output.artifacts['Example.sol'])
+  console.log(output.artifacts['Example.sol'].contracts.Example.name) // Prints Example
 }
 ```
 
