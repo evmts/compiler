@@ -141,6 +141,16 @@ export interface Contract<
   readonly address: FieldValue<Map, "address">;
   readonly creationBytecode: FieldValue<Map, "creationBytecode">;
   readonly deployedBytecode: FieldValue<Map, "deployedBytecode">;
+  /** Creation bytecode with library placeholders, or `null` when nothing needs linking. */
+  readonly unlinkedCreationBytecode: FieldValue<
+    Map,
+    "unlinkedCreationBytecode"
+  >;
+  /** Deployed bytecode with library placeholders, or `null` when nothing needs linking. */
+  readonly unlinkedDeployedBytecode: FieldValue<
+    Map,
+    "unlinkedDeployedBytecode"
+  >;
   readonly abi: FieldValue<Map, "abi">;
   readonly metadata: FieldValue<Map, "metadata">;
   readonly userdoc: FieldValue<Map, "userdoc">;
@@ -206,6 +216,15 @@ export interface Contract<
     Name,
     UpdateMap<Map, "deployedBytecode", BytecodeMapValue<typeof bytecode>>
   >;
+  /**
+  * Return a new wrapper with deployed library addresses inserted into its bytecode. Name each
+  * library as `Lib`, `path/Lib.sol:Lib`, or nested as `{ 'path/Lib.sol': { Lib: '0x...' } }`.
+  * Throws unless every referenced library is given exactly one 20-byte address and every given
+  * library is referenced.
+  */
+  linkLibraries(
+    libraries: LibraryAddresses
+  ): Contract<Name, LinkedMap<Map>>;
   /** Serialise the wrapper back into a plain `ContractState` snapshot. */
   toJson(): ContractSnapshot<Name, Map>;
 }
@@ -431,10 +450,20 @@ export interface ContractState {
   sourcePath?: string
   /** Numeric source identifier assigned by solc (used to correlate diagnostics back to sources). */
   sourceId?: number
-  /** Raw creation bytecode snapshot (`bytecode.object` / constructor bytecode). */
+  /**
+   * Raw creation bytecode snapshot (`bytecode.object` / constructor bytecode). Absent while the
+   * contract has unlinked libraries; see `unlinkedCreationBytecode`.
+   */
   creationBytecode?: ContractBytecode | null | undefined
-  /** Raw deployed bytecode snapshot (`deployedBytecode.object`). */
+  /**
+   * Raw deployed bytecode snapshot (`deployedBytecode.object`). Absent while the contract has
+   * unlinked libraries; see `unlinkedDeployedBytecode`.
+   */
   deployedBytecode?: ContractBytecode | null | undefined
+  /** Creation bytecode with library placeholders, present until `linkLibraries` resolves them. */
+  unlinkedCreationBytecode?: UnlinkedBytecode | null | undefined
+  /** Deployed bytecode with library placeholders, present until `linkLibraries` resolves them. */
+  unlinkedDeployedBytecode?: UnlinkedBytecode | null | undefined
   /** Compiler metadata payload describing the build (stringified JSON in recent solc versions). */
   metadata?: string | Record<string, unknown> | null | undefined
   /** User-facing documentation section (`userdoc`), if the contract emits NatSpec comments. */
@@ -515,6 +544,14 @@ export interface ImmutableSlot {
   /** Zero-based byte offset (within the deployed bytecode) where the immutable value begins. */
   start: number
   /** Byte length occupied by the immutable value. */
+  length: number
+}
+
+/** Location of one library address placeholder in unlinked bytecode. */
+export interface LinkReference {
+  /** Zero-based byte offset where the library address begins. */
+  start: number
+  /** Byte length of the placeholder. Solc always emits `20`. */
   length: number
 }
 
@@ -663,6 +700,17 @@ export interface SourceLocation {
   end: number
 }
 
+/** Bytecode that still needs external library addresses before it can be deployed. */
+export interface UnlinkedBytecode {
+  /**
+   * Compiler output prefixed with `0x`. Each library address is still a `__$...$__` placeholder, so
+   * this is not valid hex.
+   */
+  object: string
+  /** Placeholder byte offsets keyed by library source path, then by library name. */
+  linkReferences: Record<string, Record<string, LinkReference[]>>
+}
+
 /** Vyper-specific configuration surfaced alongside the general compiler settings. */
 export interface VyperCompilerConfig {
   /** Absolute path to a `vyper` executable. Defaults to resolving `vyper` from the `PATH`. */
@@ -711,6 +759,17 @@ export type LoggingLevel = "silent" | "error" | "warn" | "info";
 export type ResolveConflictStrategy = "safe" | "replace";
 
 export type SeverityLevel = "error" | "warning" | "info";
+
+/**
+ * Deployed library addresses for `Contract.linkLibraries`. Keys are a library name, a qualified
+ * `path/Lib.sol:Lib`, or a source path holding library names, as in solc's `settings.libraries`.
+ */
+export type LibraryAddresses = Readonly<
+  Record<
+    string,
+    `0x${string}` | Readonly<Record<string, `0x${string}`>>
+  >
+>;
 
 export type VyperOptimizationMode = "gas" | "codesize" | "none";
 
@@ -807,6 +866,19 @@ type UpdateMap<
 > = [NormalizeValue<Value>] extends [never]
   ? Omit<Map, Key>
   : Omit<Map, Key> & { [P in Key]: NormalizeValue<Value> };
+
+type LinkedKeys =
+  | "creationBytecode"
+  | "deployedBytecode"
+  | "unlinkedCreationBytecode"
+  | "unlinkedDeployedBytecode";
+
+type LinkedMap<Map extends ContractStateMap> = Omit<Map, LinkedKeys> & {
+  creationBytecode: ContractBytecode | null;
+  deployedBytecode: ContractBytecode | null;
+  unlinkedCreationBytecode: null;
+  unlinkedDeployedBytecode: null;
+};
 
 type BytecodeMapValue<Next> = Next extends undefined
   ? undefined

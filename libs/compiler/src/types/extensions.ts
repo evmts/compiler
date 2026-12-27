@@ -11,6 +11,16 @@ export type CompilerLanguage = "solidity" | "yul" | "vyper";
 export type LoggingLevel = "silent" | "error" | "warn" | "info";
 export type ResolveConflictStrategy = "safe" | "replace";
 export type SeverityLevel = "error" | "warning" | "info";
+/**
+ * Deployed library addresses for `Contract.linkLibraries`. Keys are a library name, a qualified
+ * `path/Lib.sol:Lib`, or a source path holding library names, as in solc's `settings.libraries`.
+ */
+export type LibraryAddresses = Readonly<
+  Record<
+    string,
+    `0x${string}` | Readonly<Record<string, `0x${string}`>>
+  >
+>;
 export type VyperOptimizationMode = "gas" | "codesize" | "none";
 
 type WithPathKey<TPath, TValue> = TValue extends SourceArtifacts<infer _>
@@ -122,6 +132,19 @@ type UpdateMap<
   ? Omit<Map, Key>
   : Omit<Map, Key> & { [P in Key]: NormalizeValue<Value> };
 
+type LinkedKeys =
+  | "creationBytecode"
+  | "deployedBytecode"
+  | "unlinkedCreationBytecode"
+  | "unlinkedDeployedBytecode";
+
+type LinkedMap<Map extends ContractStateMap> = Omit<Map, LinkedKeys> & {
+  creationBytecode: ContractBytecode | null;
+  deployedBytecode: ContractBytecode | null;
+  unlinkedCreationBytecode: null;
+  unlinkedDeployedBytecode: null;
+};
+
 type BytecodeMapValue<Next> = Next extends undefined
   ? undefined
   : Next extends null
@@ -178,6 +201,16 @@ export interface Contract<
   readonly address: FieldValue<Map, "address">;
   readonly creationBytecode: FieldValue<Map, "creationBytecode">;
   readonly deployedBytecode: FieldValue<Map, "deployedBytecode">;
+  /** Creation bytecode with library placeholders, or `null` when nothing needs linking. */
+  readonly unlinkedCreationBytecode: FieldValue<
+    Map,
+    "unlinkedCreationBytecode"
+  >;
+  /** Deployed bytecode with library placeholders, or `null` when nothing needs linking. */
+  readonly unlinkedDeployedBytecode: FieldValue<
+    Map,
+    "unlinkedDeployedBytecode"
+  >;
   readonly abi: FieldValue<Map, "abi">;
   readonly metadata: FieldValue<Map, "metadata">;
   readonly userdoc: FieldValue<Map, "userdoc">;
@@ -234,6 +267,9 @@ export interface Contract<
     Name,
     UpdateMap<Map, "deployedBytecode", BytecodeMapValue<typeof bytecode>>
   >;
+  linkLibraries(
+    libraries: LibraryAddresses
+  ): Contract<Name, LinkedMap<Map>>;
   toJson(): ContractSnapshot<Name, Map>;
 }
 

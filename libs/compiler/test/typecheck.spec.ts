@@ -3,7 +3,10 @@ import {
 	type CompilerError,
 	Contract,
 	type ContractBytecode,
+	type LibraryAddresses,
+	type LinkReference,
 	type SourceArtifacts,
+	type UnlinkedBytecode,
 } from '../build/index.js'
 
 type Expect<T extends true> = T
@@ -327,3 +330,21 @@ type _ContractFromSolcWithMutationGetter = Expect<
 type _ContractFromSolcWithMutationState = Expect<
 	Equal<ContractInstanceState<typeof contractFromSolcWithMutation>['address'], `0x${string}`>
 >
+
+type _ContractFromSolcUnlinkedBytecode = Expect<
+	Equal<ContractFromSolcInstance['unlinkedCreationBytecode'], UnlinkedBytecode | null>
+>
+type _UnlinkedBytecodeReferences = Expect<
+	Equal<UnlinkedBytecode['linkReferences'], Record<string, Record<string, LinkReference[]>>>
+>
+type _ContractNameOnlyUnlinkedBytecode = Expect<Equal<ContractNameOnly['unlinkedCreationBytecode'], undefined>>
+
+// Never called: the libraries do not exist, only the types matter here.
+const _linkContract = () =>
+	contractFromSolcWithMutation.linkLibraries({ MathLib: '0xbeef', 'src/Other.sol': { Other: '0xbeef' } })
+type ContractLinked = ReturnType<typeof _linkContract>
+type _ContractLinkedCreationBytecode = Expect<Equal<ContractLinked['creationBytecode'], ContractBytecode | null>>
+type _ContractLinkedClearsUnlinked = Expect<Equal<ContractLinked['unlinkedDeployedBytecode'], null>>
+type _ContractLinkedKeepsAddress = Expect<Equal<ContractLinked['address'], `0x${string}`>>
+// @ts-expect-error Library addresses must carry the 0x prefix.
+const _unprefixedLibrary: LibraryAddresses = { MathLib: 'beef' }

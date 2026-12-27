@@ -22,6 +22,7 @@
     - `compiler.foundry.spec.ts` – Clones the Foundry fixture project and verifies project-bound compilation flows: `compileProject`, `compileContract`, per-call overrides, and canonical path resolution.
     - `compiler.hardhat.spec.ts` – Mirrors the Foundry suite for Hardhat fixtures, confirming normalised configuration, cache directories, and build-info integration.
     - `contract.spec.ts` – Validates the TypeScript-level contract wrapper: mutation helpers (`withAddress`, `withCreationBytecode`, etc.) and JSON serialisation.
+    - `linking.spec.ts` – Links external libraries into compiled bytecode (`unlinkedCreationBytecode`, `linkLibraries`), compares the result with solc's own compile-time linking, and runs it against a library deployed after compilation.
     - `integrations.spec.ts` – End-to-end AST shadowing and contract execution flows with Tevm and `@shazow/whatsabi` (Uniswap v3/v4, Compound v2, Seaport, ERC721A).
     - `logger.spec.ts` – Verifies Rust-to-JS console log forwarding and `loggingLevel` filtering (`silent`, `error`, `warn`, `info`).
     - `typecheck.spec.ts` – Contains TypeScript type assertions that encode expectations for the public `.d.ts` surface, ensuring the emitted declarations stay sound.
@@ -32,7 +33,7 @@
     - **Inline Compilation:** `new Compiler({ solcVersion: '0.8.30' }).compileSources({ 'File.sol': source })` returns a `CompileOutput` snapshot with deterministic contract/diagnostic accessors.
     - **Project-Aware Compilation:** `Compiler.fromFoundryRoot(root)` and `Compiler.fromHardhatRoot(root)` discover configuration, remappings, and cache paths automatically. The same `compile*` methods return typed outputs; per-call options override constructor defaults.
     - **AST Instrumentation:** `new Ast({ instrumentedContract: 'Target', solcVersion: '0.8.30' }).fromSource(source).injectShadow(fragment)` returns a stitched AST for further manipulation or compilation.
-    - **Contract State Helpers:** `Contract.fromSolcContractOutput(name, artifact)` wraps standard JSON output, allowing selective mutation (`withAddress`, `withCreationBytecode`, etc.) before serialising with `.toJson()`.
+    - **Contract State Helpers:** `Contract.fromSolcContractOutput(name, artifact)` wraps standard JSON output, allowing selective mutation (`withAddress`, `withCreationBytecode`, etc.) before serialising with `.toJson()`. Contracts that call external libraries expose `unlinkedCreationBytecode` until `linkLibraries({ Lib: address })` resolves them.
     
     Refer to the individual test files for executable examples of each workflow. This guide intentionally omits build commands, Nx targets, and release procedures to keep the focus on the runtime API and its intended usage scenarios.
   </guide>
@@ -51,15 +52,18 @@
        - Install `solc` 0.8.29 and 0.8.30 with `svm install 0.8.29` and `svm install 0.8.30`. Once the bindings are built, `Compiler.installSolcVersion(version)` also installs them.
        - Install `vyper` 0.4.3 on your `PATH` for the full suite. The Solidity and Yul APIs can run without it.
     2. **Install dependencies**
+    
        ```bash
        pnpm install --frozen-lockfile
        ```
     3. **Build native bindings**
+    
        ```bash
        pnpm nx run compiler:build
        pnpm nx run compiler:post-build   # copies curated .d.ts files, type-checks, regenerates build/llms.txt
        ```
     4. **Run the full test matrix**
+    
        ```bash
        pnpm all                        # lint, format check, build, and test
        pnpm bench                      # uncached and warm-cache compilation timings
@@ -79,13 +83,13 @@
     await Compiler.installSolcVersion('0.8.30')
     
     const compiler = new Compiler({
-      solcVersion: '0.8.30',
-      cacheEnabled: false,
-      solcSettings: { optimizer: { enabled: true, runs: 200 } },
+    	solcVersion: '0.8.30',
+    	cacheEnabled: false,
+    	solcSettings: { optimizer: { enabled: true, runs: 200 } },
     })
     
     const output = compiler.compileSources({
-      'Example.sol': `
+    	'Example.sol': `
         // SPDX-License-Identifier: MIT
         pragma solidity ^0.8.20;
     
@@ -96,9 +100,9 @@
     })
     
     if (output.hasCompilerErrors()) {
-      console.error(output.diagnostics)
+    	console.error(output.diagnostics)
     } else {
-      console.log(output.artifacts['Example.sol'].contracts.Example.toJson())
+    	console.log(output.artifacts['Example.sol'].contracts.Example.toJson())
     }
     ```
     
@@ -107,70 +111,70 @@
     ### Target existing projects
     
     ```ts
-    import { Compiler } from "@tevm/compiler";
-    import { join } from "node:path";
+    import { Compiler } from '@tevm/compiler'
+    import { join } from 'node:path'
     
     // Reuse foundry.toml configuration, remappings, and cache directories.
-    const foundryRoot = join(process.cwd(), "projects", "foundry-sample");
+    const foundryRoot = join(process.cwd(), 'projects', 'foundry-sample')
     const foundryCompiler = Compiler.fromFoundryRoot(foundryRoot, {
-      solcVersion: "0.8.30",
-    });
+    	solcVersion: '0.8.30',
+    })
     
     // Compile everything the project declares in its remappings/sources
-    const projectSnapshot = foundryCompiler.compileProject();
+    const projectSnapshot = foundryCompiler.compileProject()
     // Narrow to a single contract that will be resolved with the project graph
-    const counterSnapshot = foundryCompiler.compileContract("Counter");
+    const counterSnapshot = foundryCompiler.compileContract('Counter')
     
     // Hardhat projects automatically normalise cache + build-info placement
-    const hardhatRoot = join(process.cwd(), "projects", "hardhat-sample");
-    const hardhatCompiler = Compiler.fromHardhatRoot(hardhatRoot);
+    const hardhatRoot = join(process.cwd(), 'projects', 'hardhat-sample')
+    const hardhatCompiler = Compiler.fromHardhatRoot(hardhatRoot)
     const compiledHardhat = hardhatCompiler.compileSources({
-      "Inline.sol": "contract Inline { function value() public {} }",
-    });
+    	'Inline.sol': 'contract Inline { function value() public {} }',
+    })
     
     // Work inside an arbitrary directory while still persisting .tevm artifacts.
-    const syntheticRoot = join(process.cwd(), "tmp", "inline-only");
-    const syntheticCompiler = Compiler.fromRoot(syntheticRoot);
+    const syntheticRoot = join(process.cwd(), 'tmp', 'inline-only')
+    const syntheticCompiler = Compiler.fromRoot(syntheticRoot)
     // or `new Compiler()` which will use the current workspace as root
-    const inlineSnapshot = syntheticCompiler.compileSource("contract Foo { }");
+    const inlineSnapshot = syntheticCompiler.compileSource('contract Foo { }')
     ```
     
     ### Manipulate ASTs for shadowing contracts
     
     ```ts
-    import { Ast, Compiler } from "@tevm/compiler";
+    import { Ast, Compiler } from '@tevm/compiler'
     
-    await Compiler.installSolcVersion("0.8.30");
+    await Compiler.installSolcVersion('0.8.30')
     
     const ast = new Ast({
-      solcVersion: "0.8.30",
-      instrumentedContract: "Example", // this is not necessary if there is only one contract
+    	solcVersion: '0.8.30',
+    	instrumentedContract: 'Example', // this is not necessary if there is only one contract
     })
-      .fromSource("contract Example { uint256 private value; }")
-      .injectShadow("function getValue() public returns (uint256) { return value; }") // any inline Solidity (contract body)
-      .exposeInternalFunctions() // promote private/internal functions
-      .exposeInternalVariables() // promote private/internal variables
-      .validate(); // optional: recompiles to ensure the AST is sound
+    	.fromSource('contract Example { uint256 private value; }')
+    	.injectShadow('function getValue() public returns (uint256) { return value; }') // any inline Solidity (contract body)
+    	.exposeInternalFunctions() // promote private/internal functions
+    	.exposeInternalVariables() // promote private/internal variables
+    	.validate() // optional: recompiles to ensure the AST is sound
     
-    const stitched = ast.sourceUnit(); // SourceUnit ready for compilation
+    const stitched = ast.sourceUnit() // SourceUnit ready for compilation
     
     // Compile the instrumented AST (this will reuse the cached output from validate() if not invalidated)
-    const compiled = ast.compile();
+    const compiled = ast.compile()
     // which is exactly the same as:
-    const compiler = new Compiler({ solcVersion: "0.8.30" });
-    const output = compiler.compileSources({ "Example.sol": stitched });
+    const compiler = new Compiler({ solcVersion: '0.8.30' })
+    const output = compiler.compileSources({ 'Example.sol': stitched })
     // The compilation output returns ast classes as well
-    const compiledAst = output.artifacts["Example.sol"].ast;
+    const compiledAst = output.artifacts['Example.sol'].ast
     ```
     
     When a fragment redefines existing members you can switch the conflict strategy to replace the matching node while still appending the rest:
     
     ```ts
     ast.injectShadow(
-      "function getValue() public view returns (uint256) { return value + 1; }",
-      // 'safe' is the default strategy (will fail to compile if conflicting members are found)
-      // 'replace' will overwrite the existing members when conflicting
-      { resolveConflictStrategy: 'replace' },
+    	'function getValue() public view returns (uint256) { return value + 1; }',
+    	// 'safe' is the default strategy (will fail to compile if conflicting members are found)
+    	// 'replace' will overwrite the existing members when conflicting
+    	{ resolveConflictStrategy: 'replace' },
     )
     ```
     
@@ -178,29 +182,30 @@
     
     ```ts
     // Inject invariants before and after an existing function body.
-    new Ast({ solcVersion: "0.8.30", instrumentedContract: "Token" })
-      .fromSource(readFileSync("Token.sol", "utf8"))
-      .injectShadowAtEdges("mint(address, uint256)", { // signature can be important if there are overloads
-        before: "uint256 __totalSupplyBefore = totalSupply();",
-        after: "require(totalSupply() == __totalSupplyBefore + amount);",
-      })
-      .validate();
+    new Ast({ solcVersion: '0.8.30', instrumentedContract: 'Token' })
+    	.fromSource(readFileSync('Token.sol', 'utf8'))
+    	.injectShadowAtEdges('mint(address, uint256)', {
+    		// signature can be important if there are overloads
+    		before: 'uint256 __totalSupplyBefore = totalSupply();',
+    		after: 'require(totalSupply() == __totalSupplyBefore + amount);',
+    	})
+    	.validate()
     ```
     
     ```ts
     // Emit a shadow event inside a function
-    new Ast({ solcVersion: "0.8.30", instrumentedContract: "Token" })
-      .fromSource(readFileSync("Token.sol", "utf8"))
-      .injectShadow(`
+    new Ast({ solcVersion: '0.8.30', instrumentedContract: 'Token' })
+    	.fromSource(readFileSync('Token.sol', 'utf8'))
+    	.injectShadow(`
         event BalanceChangeTrace(address account, uint256 balanceAfter);
       `)
-      .injectShadowAtEdges("transfer", {
-        after: [
-            "emit BalanceChangeTrace(msg.sender, balanceOf(msg.sender));",
-            "emit BalanceChangeTrace(to, balanceOf(to));",
-        ],
-      })
-      .validate();
+    	.injectShadowAtEdges('transfer', {
+    		after: [
+    			'emit BalanceChangeTrace(msg.sender, balanceOf(msg.sender));',
+    			'emit BalanceChangeTrace(to, balanceOf(to));',
+    		],
+    	})
+    	.validate()
     ```
     
     AST helpers only support Solidity targets; requests for other languages throw with actionable guidance. Node IDs remain unique after fragment injection, making the resulting tree safe to feed back into the compiler.
@@ -208,18 +213,48 @@
     ### Contract snapshots
     
     ```ts
-    import { Contract } from "@tevm/compiler";
+    import { Contract } from '@tevm/compiler'
     
-    const counter = Contract
-      .fromSolcContractOutput("Counter", artifact)
-      .withAddress("0xabc...")
-      .withDeployedBytecode("0x6000...");
+    const counter = Contract.fromSolcContractOutput('Counter', artifact)
+    	.withAddress('0xabc...')
+    	.withDeployedBytecode('0x6000...')
     
     // address and deployedBytecode are typed
-    console.log(counter.address);
-    console.log(counter.deployedBytecode.hex);
-    console.log(counter.toJson()); // normalised contract state
+    console.log(counter.address)
+    console.log(counter.deployedBytecode.hex)
+    console.log(counter.toJson()) // normalised contract state
     ```
+    
+    ### Link external libraries
+    
+    A contract that calls an `external` or `public` library function has no deployable bytecode until each library has an address. If you know the addresses before compiling, pass them as `solcSettings.libraries`. If you deploy the library afterwards, or to a different address on each chain, compile once and link the result:
+    
+    ```ts
+    const compiler = new Compiler({ cacheEnabled: false })
+    const output = compiler.compileSources({
+    	'MathLib.sol': 'library MathLib { function double(uint256 x) external pure returns (uint256) { return x * 2; } }',
+    	'LibraryConsumer.sol': `
+        import "./MathLib.sol";
+        contract LibraryConsumer {
+          function double(uint256 x) external pure returns (uint256) { return MathLib.double(x); }
+        }
+      `,
+    })
+    const { MathLib } = output.artifacts['MathLib.sol'].contracts
+    const { LibraryConsumer } = output.artifacts['LibraryConsumer.sol'].contracts
+    
+    console.log(LibraryConsumer.creationBytecode) // null, because MathLib has no address yet
+    console.log(LibraryConsumer.unlinkedCreationBytecode.linkReferences)
+    // byte offsets, for example { 'MathLib.sol': { MathLib: [{ start: 124, length: 20 }] } }
+    
+    const libraryAddress = await deploy(MathLib.creationBytecode.hex) // your own deployment code
+    const linked = LibraryConsumer.linkLibraries({ MathLib: libraryAddress })
+    console.log(linked.creationBytecode.hex) // ready to deploy
+    ```
+    
+    Name a library as `MathLib`, as `'MathLib.sol:MathLib'` when two sources define the same name, or nested as `{ 'MathLib.sol': { MathLib: address } }`. `linkLibraries` returns a new wrapper and throws if a library is missing, not referenced, ambiguous, or not a 20-byte address. It does not verify address checksums or that code exists at the address.
+    
+    Linking after compilation replaces only the address bytes, so the metadata hash at the end of the bytecode still describes a build without library addresses. [Solidity recommends](https://docs.soliditylang.org/en/v0.8.30/using-the-compiler.html#library-linking) `solcSettings.libraries` when you need that hash to match, for example for full source verification.
     
     `CompileOutput` instances expose `.artifacts`, `.artifact`, `.errors`, `.diagnostics`, `.hasCompilerErrors()`, and `.toJson()` so downstream tools can safely persist or transport build metadata.
     
@@ -260,7 +295,7 @@
     - `new Compiler(options)` compiles inline sources or AST units. `.fromFoundryRoot`, `.fromHardhatRoot`, and `.fromRoot` bootstrap project-aware compilers.
     - `compileSource(s)`, `compileFiles`, `compileProject`, `compileContract` return `CompileOutput` snapshots with structured diagnostics, contract wrappers, and standard JSON.
     - `Ast` instances parse Solidity sources, inject fragment sources or AST objects (`injectShadow`), expose internal members, and emit unique-ID `SourceUnit`s ready for compilation.
-    - `Contract` wrappers (available in JS and Rust) provide `.withAddress`, `.withCreationBytecode`, `.withDeployedBytecode`, and `.toJson()` for ergonomic artifact manipulation.
+    - `Contract` wrappers (available in JS and Rust) provide `.withAddress`, `.withCreationBytecode`, `.withDeployedBytecode`, `.linkLibraries`, and `.toJson()` for ergonomic artifact manipulation.
     
     ## Release Status
     
@@ -419,6 +454,16 @@
       readonly address: FieldValue<Map, "address">;
       readonly creationBytecode: FieldValue<Map, "creationBytecode">;
       readonly deployedBytecode: FieldValue<Map, "deployedBytecode">;
+      /** Creation bytecode with library placeholders, or `null` when nothing needs linking. */
+      readonly unlinkedCreationBytecode: FieldValue<
+        Map,
+        "unlinkedCreationBytecode"
+      >;
+      /** Deployed bytecode with library placeholders, or `null` when nothing needs linking. */
+      readonly unlinkedDeployedBytecode: FieldValue<
+        Map,
+        "unlinkedDeployedBytecode"
+      >;
       readonly abi: FieldValue<Map, "abi">;
       readonly metadata: FieldValue<Map, "metadata">;
       readonly userdoc: FieldValue<Map, "userdoc">;
@@ -484,6 +529,15 @@
         Name,
         UpdateMap<Map, "deployedBytecode", BytecodeMapValue<typeof bytecode>>
       >;
+      /**
+      * Return a new wrapper with deployed library addresses inserted into its bytecode. Name each
+      * library as `Lib`, `path/Lib.sol:Lib`, or nested as `{ 'path/Lib.sol': { Lib: '0x...' } }`.
+      * Throws unless every referenced library is given exactly one 20-byte address and every given
+      * library is referenced.
+      */
+      linkLibraries(
+        libraries: LibraryAddresses
+      ): Contract<Name, LinkedMap<Map>>;
       /** Serialise the wrapper back into a plain `ContractState` snapshot. */
       toJson(): ContractSnapshot<Name, Map>;
     }
@@ -709,10 +763,20 @@
       sourcePath?: string
       /** Numeric source identifier assigned by solc (used to correlate diagnostics back to sources). */
       sourceId?: number
-      /** Raw creation bytecode snapshot (`bytecode.object` / constructor bytecode). */
+      /**
+       * Raw creation bytecode snapshot (`bytecode.object` / constructor bytecode). Absent while the
+       * contract has unlinked libraries; see `unlinkedCreationBytecode`.
+       */
       creationBytecode?: ContractBytecode | null | undefined
-      /** Raw deployed bytecode snapshot (`deployedBytecode.object`). */
+      /**
+       * Raw deployed bytecode snapshot (`deployedBytecode.object`). Absent while the contract has
+       * unlinked libraries; see `unlinkedDeployedBytecode`.
+       */
       deployedBytecode?: ContractBytecode | null | undefined
+      /** Creation bytecode with library placeholders, present until `linkLibraries` resolves them. */
+      unlinkedCreationBytecode?: UnlinkedBytecode | null | undefined
+      /** Deployed bytecode with library placeholders, present until `linkLibraries` resolves them. */
+      unlinkedDeployedBytecode?: UnlinkedBytecode | null | undefined
       /** Compiler metadata payload describing the build (stringified JSON in recent solc versions). */
       metadata?: string | Record<string, unknown> | null | undefined
       /** User-facing documentation section (`userdoc`), if the contract emits NatSpec comments. */
@@ -793,6 +857,14 @@
       /** Zero-based byte offset (within the deployed bytecode) where the immutable value begins. */
       start: number
       /** Byte length occupied by the immutable value. */
+      length: number
+    }
+    
+    /** Location of one library address placeholder in unlinked bytecode. */
+    export interface LinkReference {
+      /** Zero-based byte offset where the library address begins. */
+      start: number
+      /** Byte length of the placeholder. Solc always emits `20`. */
       length: number
     }
     
@@ -941,6 +1013,17 @@
       end: number
     }
     
+    /** Bytecode that still needs external library addresses before it can be deployed. */
+    export interface UnlinkedBytecode {
+      /**
+       * Compiler output prefixed with `0x`. Each library address is still a `__$...$__` placeholder, so
+       * this is not valid hex.
+       */
+      object: string
+      /** Placeholder byte offsets keyed by library source path, then by library name. */
+      linkReferences: Record<string, Record<string, LinkReference[]>>
+    }
+    
     /** Vyper-specific configuration surfaced alongside the general compiler settings. */
     export interface VyperCompilerConfig {
       /** Absolute path to a `vyper` executable. Defaults to resolving `vyper` from the `PATH`. */
@@ -989,6 +1072,17 @@
     export type ResolveConflictStrategy = "safe" | "replace";
     
     export type SeverityLevel = "error" | "warning" | "info";
+    
+    /**
+     * Deployed library addresses for `Contract.linkLibraries`. Keys are a library name, a qualified
+     * `path/Lib.sol:Lib`, or a source path holding library names, as in solc's `settings.libraries`.
+     */
+    export type LibraryAddresses = Readonly<
+      Record<
+        string,
+        `0x${string}` | Readonly<Record<string, `0x${string}`>>
+      >
+    >;
     
     export type VyperOptimizationMode = "gas" | "codesize" | "none";
     
@@ -1085,6 +1179,19 @@
     > = [NormalizeValue<Value>] extends [never]
       ? Omit<Map, Key>
       : Omit<Map, Key> & { [P in Key]: NormalizeValue<Value> };
+    
+    type LinkedKeys =
+      | "creationBytecode"
+      | "deployedBytecode"
+      | "unlinkedCreationBytecode"
+      | "unlinkedDeployedBytecode";
+    
+    type LinkedMap<Map extends ContractStateMap> = Omit<Map, LinkedKeys> & {
+      creationBytecode: ContractBytecode | null;
+      deployedBytecode: ContractBytecode | null;
+      unlinkedCreationBytecode: null;
+      unlinkedDeployedBytecode: null;
+    };
     
     type BytecodeMapValue<Next> = Next extends undefined
       ? undefined
@@ -2943,20 +3050,34 @@
       			settings: { compilationTarget: { [sourceName]: 'Counter' }, optimizer: { enabled: false, runs: 200 } },
       		}
       		let whatsabiResult: whatsabi.loaders.ContractResult
+      		let sources: whatsabi.loaders.ContractSources | undefined
       		beforeAll(async () => {
-      			const fetch = spyOn(globalThis, 'fetch').mockResolvedValue(
-      				Response.json({
-      					files: [
-      						{ name: 'metadata.json', content: JSON.stringify(metadata) },
-      						{ name: sourceName, path: sourceName, content: source },
-      					],
-      				}),
-      			)
+      			const endpoint = `https://sourcify.dev/server/v2/contract/1/${address}`
+      			const fetch = spyOn(globalThis, 'fetch')
+      				.mockResolvedValueOnce(
+      					Response.json({
+      						match: 'exact_match',
+      						abi: metadata.output.abi,
+      						compilation: {
+      							name: metadata.settings.compilationTarget[sourceName],
+      							compilerVersion: metadata.compiler.version,
+      							compilerSettings: metadata.settings,
+      						},
+      						metadata,
+      					}),
+      				)
+      				.mockResolvedValueOnce(Response.json({ sources: { [sourceName]: { content: source } } }))
+      				.mockRejectedValue(new Error('Unexpected Sourcify request'))
       			try {
       				const loader = new whatsabi.loaders.MultiABILoader([new whatsabi.loaders.SourcifyABILoader({ chainId: 1 })])
       				whatsabiResult = await loader.getContract(address)
       				expect(whatsabiResult.ok).toBe(true)
-      				expect(fetch.mock.calls.map(([url]) => url)).toEqual([`https://sourcify.dev/server/files/1/${address}`])
+      				expect(fetch.mock.calls).toHaveLength(1)
+      				sources = await whatsabiResult.getSources?.()
+      				expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      					`${endpoint}?fields=abi%2Ccompilation%2Cmetadata`,
+      					`${endpoint}?fields=sources`,
+      				])
       			} finally {
       				fetch.mockRestore()
       			}
@@ -2972,14 +3093,14 @@
       		})
       
       		test('Create an Ast instance out of a verified contract', async () => {
-      			const solcSettings = whatsabiResult.loaderResult.settings
+      			const solcSettings = whatsabiResult.loaderResult.compilation.compilerSettings
       			const compilerVersion = whatsabiResult.compilerVersion?.split('+')[0]
       			if (compilerVersion && !Compiler.isSolcVersionInstalled(compilerVersion)) {
       				await Compiler.installSolcVersion(compilerVersion)
       			}
       
       			const ast = new Ast({
-      				solcLanguage: whatsabiResult.loaderResult.language === 'Solidity' ? 'solidity' : 'yul',
+      				solcLanguage: whatsabiResult.loaderResult.metadata.language === 'Solidity' ? 'solidity' : 'yul',
       				solcVersion: compilerVersion,
       				solcSettings: {
       					evmVersion: solcSettings.evmVersion,
@@ -2989,7 +3110,6 @@
       				},
       				instrumentedContract: whatsabiResult.name ?? undefined,
       			})
-      			const sources = await whatsabiResult.getSources?.()
       			const verifiedSource = sources?.find((file) => file.path === sourceName)
       			if (!verifiedSource) throw new Error(`Missing ${sourceName} in the Sourcify response`)
       			ast.fromSource(verifiedSource.content)
@@ -3312,6 +3432,216 @@
       })
     </spec-file>
 
+    <spec-file path="test/linking.spec.ts" format="typescript">
+      import { describe, expect, test } from 'bun:test'
+      import { join } from 'node:path'
+      import { createMemoryClient } from '@tevm/memory-client'
+      import { Compiler, Contract } from '../build/index.js'
+      
+      const CONTRACTS_DIR = join(__dirname, 'fixtures', 'contracts')
+      const CONSUMER_PATH = join(CONTRACTS_DIR, 'LibraryConsumer.sol')
+      const MATH_PATH = join(CONTRACTS_DIR, 'MathLib.sol')
+      const FILES = [CONSUMER_PATH, MATH_PATH] as const
+      const ADDRESS = '0x00112233445566778899aabbccddeeff00112233'
+      
+      // Compile-time linking changes the metadata hash, so bytecode can only be compared without it.
+      const NO_METADATA = { metadata: { bytecodeHash: 'none', cborMetadata: false } } as const
+      
+      // Two libraries that share a name, one of which only the constructor calls.
+      const AMBIGUOUS_SOURCES = {
+      	'a/Lib.sol': 'pragma solidity ^0.8.0; library Lib { function f() external pure returns (uint256) { return 1; } }',
+      	'b/Lib.sol': 'pragma solidity ^0.8.0; library Lib { function f() external pure returns (uint256) { return 2; } }',
+      	'Both.sol': `pragma solidity ^0.8.0;
+      		import { Lib as A } from "a/Lib.sol";
+      		import { Lib as B } from "b/Lib.sol";
+      		contract Both {
+      			uint256 public initial = A.f();
+      			function g() external pure returns (uint256) { return B.f(); }
+      		}`,
+      } as const
+      
+      const compileConsumer = (compiler = new Compiler({ cacheEnabled: false })) => {
+      	const output = compiler.compileFiles(FILES)
+      	if (output.hasCompilerErrors()) throw new Error(JSON.stringify(output.errors))
+      	return {
+      		output,
+      		library: output.artifacts[MATH_PATH].contracts.MathLib,
+      		consumer: output.artifacts[CONSUMER_PATH].contracts.LibraryConsumer,
+      	}
+      }
+      
+      const compileBoth = (libraries?: Record<string, Record<string, string>>) => {
+      	const compiler = new Compiler({ cacheEnabled: false, solcSettings: { ...NO_METADATA, libraries } })
+      	const output = compiler.compileSources(AMBIGUOUS_SOURCES)
+      	if (output.hasCompilerErrors()) throw new Error(JSON.stringify(output.errors))
+      	return output.artifacts['Both.sol'].contracts.Both
+      }
+      
+      describe('Library linking', () => {
+      	test('reports unlinked bytecode instead of losing it', () => {
+      		const { consumer, library } = compileConsumer()
+      
+      		expect(consumer.creationBytecode).toBeNull()
+      		expect(consumer.deployedBytecode).toBeNull()
+      		for (const bytecode of [consumer.unlinkedCreationBytecode, consumer.unlinkedDeployedBytecode]) {
+      			expect(bytecode?.linkReferences).toEqual({
+      				[MATH_PATH]: { MathLib: [{ start: expect.any(Number), length: 20 }] },
+      			})
+      			const [{ start }] = bytecode!.linkReferences[MATH_PATH].MathLib
+      			expect(bytecode?.object.slice(2 + start * 2, 2 + (start + 20) * 2)).toMatch(/^__\$[\da-f]{34}\$__$/)
+      		}
+      
+      		expect(library.creationBytecode?.hex).toMatch(/^0x[\da-f]+$/)
+      		expect(library.unlinkedCreationBytecode).toBeNull()
+      		expect(Object.keys(library.toJson())).not.toContain('unlinkedCreationBytecode')
+      	})
+      
+      	test('matches the bytecode solc emits when it is given the same addresses', () => {
+      		const compiler = new Compiler({ cacheEnabled: false, solcSettings: NO_METADATA })
+      		const { consumer } = compileConsumer(compiler)
+      		const libraries = { [MATH_PATH]: { MathLib: ADDRESS } } as const
+      		const { consumer: bySolc } = compileConsumer(
+      			new Compiler({ cacheEnabled: false, solcSettings: { ...NO_METADATA, libraries } }),
+      		)
+      
+      		expect(bySolc.creationBytecode?.hex).toContain(ADDRESS.slice(2))
+      		for (const linked of [
+      			consumer.linkLibraries(libraries),
+      			consumer.linkLibraries({ MathLib: ADDRESS }),
+      			consumer.linkLibraries({ [`${MATH_PATH}:MathLib`]: ADDRESS }),
+      		]) {
+      			expect(linked.creationBytecode?.hex).toBe(bySolc.creationBytecode!.hex)
+      			expect(linked.deployedBytecode?.hex).toBe(bySolc.deployedBytecode!.hex)
+      			expect(linked.unlinkedCreationBytecode).toBeNull()
+      			expect(linked.unlinkedDeployedBytecode).toBeNull()
+      		}
+      
+      		// The source contract can be linked again for another chain.
+      		expect(consumer.creationBytecode).toBeNull()
+      		const other = `0x${'ff'.repeat(20)}` as const
+      		const relinked: string = consumer.linkLibraries({ MathLib: other }).creationBytecode!.hex
+      		expect(relinked).toBe(bySolc.creationBytecode!.hex.replaceAll(ADDRESS.slice(2), other.slice(2)))
+      	})
+      
+      	test('keeps same-named libraries and constructor-only references apart', () => {
+      		const first = `0x${'aa'.repeat(20)}` as const
+      		const second = `0x${'bb'.repeat(20)}` as const
+      		const both = compileBoth()
+      		expect(Object.keys(both.unlinkedCreationBytecode!.linkReferences)).toEqual(['a/Lib.sol', 'b/Lib.sol'])
+      		expect(Object.keys(both.unlinkedDeployedBytecode!.linkReferences)).toEqual(['b/Lib.sol'])
+      
+      		const libraries = { 'a/Lib.sol': { Lib: first }, 'b/Lib.sol': { Lib: second } }
+      		const bySolc = compileBoth(libraries)
+      		const linked = both.linkLibraries(libraries)
+      		expect(linked.creationBytecode?.hex).toBe(bySolc.creationBytecode!.hex)
+      		expect(linked.deployedBytecode?.hex).toBe(bySolc.deployedBytecode!.hex)
+      		expect(linked.deployedBytecode?.hex).not.toContain(first.slice(2))
+      	})
+      
+      	test('links a contract that came from the cache', () => {
+      		const source = `pragma solidity ^0.8.0;
+      			library Seven { function f() external pure returns (uint256) { return 7; } }
+      			contract UsesSeven { function g() external pure returns (uint256) { return Seven.f(); } }`
+      		const [, cached] = [new Compiler(), new Compiler()].map((compiler) => compiler.compileSource(source))
+      		if (cached.hasCompilerErrors()) throw new Error(JSON.stringify(cached.errors))
+      
+      		// A cache hit has no raw solc output to fall back on, so the wrapper is the only source.
+      		expect(cached.artifactsJson.contracts).toEqual({})
+      		const linked = cached.artifact.contracts.UsesSeven.linkLibraries({ Seven: ADDRESS })
+      		expect(linked.creationBytecode?.hex).toContain(ADDRESS.slice(2))
+      		expect(linked.deployedBytecode?.hex).toContain(ADDRESS.slice(2))
+      	})
+      
+      	test('survives a JSON round trip and accepts solc output directly', () => {
+      		const { consumer, output } = compileConsumer()
+      		const expected = consumer.linkLibraries({ MathLib: ADDRESS }).creationBytecode!.hex
+      		const persisted = JSON.parse(JSON.stringify(consumer.toJson()))
+      		const raw = output.artifactsJson.contracts as Record<string, Record<string, object>>
+      
+      		for (const contract of [
+      			new Contract(persisted),
+      			Contract.fromSolcContractOutput('LibraryConsumer', raw[CONSUMER_PATH].LibraryConsumer),
+      		]) {
+      			expect(contract.linkLibraries({ MathLib: ADDRESS }).creationBytecode?.hex).toBe(expected)
+      		}
+      	})
+      
+      	test('runs against a library deployed after compilation', async () => {
+      		const { consumer, library } = compileConsumer()
+      		const client = createMemoryClient()
+      		const deploy = async (contract: { abi: unknown; creationBytecode: { hex: `0x${string}` } | null }) => {
+      			const { createdAddress } = await client.tevmDeploy({
+      				abi: contract.abi as any,
+      				bytecode: contract.creationBytecode!.hex,
+      				addToBlockchain: true,
+      			})
+      			return createdAddress as `0x${string}`
+      		}
+      		const double = async (address: `0x${string}`) =>
+      			client.tevmContract({
+      				to: address,
+      				abi: consumer.abi as any,
+      				functionName: 'double',
+      				args: [21n],
+      				throwOnFail: false,
+      			})
+      
+      		const libraryAddress = await deploy(library)
+      		const linked = await deploy(consumer.linkLibraries({ MathLib: libraryAddress }))
+      		expect((await double(linked)).data).toBe(42n)
+      
+      		// Negative control: the same code linked to an address without a library must not work.
+      		const wrong = await deploy(consumer.linkLibraries({ MathLib: ADDRESS }))
+      		const result = await double(wrong)
+      		expect(result.data).toBeUndefined()
+      		expect(result.errors?.length).toBeGreaterThan(0)
+      	}, 30_000)
+      
+      	test('rejects incomplete, unknown, ambiguous, and malformed libraries', () => {
+      		const { consumer, library } = compileConsumer()
+      		const both = compileBoth()
+      
+      		expect(() => consumer.linkLibraries({})).toThrow(
+      			`Cannot link LibraryConsumer: no address was provided for ${MATH_PATH}:MathLib.`,
+      		)
+      		expect(() => consumer.linkLibraries({ MathLib: ADDRESS, Other: ADDRESS })).toThrow(
+      			`Library Other is not referenced by LibraryConsumer. It references ${MATH_PATH}:MathLib.`,
+      		)
+      		expect(() => consumer.linkLibraries({ 'other/MathLib.sol': { MathLib: ADDRESS } })).toThrow('is not referenced by')
+      		expect(() => both.linkLibraries({ Lib: ADDRESS })).toThrow(
+      			'Library name Lib is ambiguous in Both. Use one of a/Lib.sol:Lib, b/Lib.sol:Lib.',
+      		)
+      		expect(() => library.linkLibraries({ MathLib: ADDRESS })).toThrow('has no unresolved library references')
+      		for (const address of ['0x1234', ADDRESS.slice(2), `${ADDRESS}00`, `0x${'zz'.repeat(20)}`, '']) {
+      			expect(() => consumer.linkLibraries({ MathLib: address as `0x${string}` })).toThrow(
+      				'Invalid address for library MathLib: expected 0x followed by 40 hexadecimal digits.',
+      			)
+      		}
+      		expect(library.linkLibraries({}).creationBytecode?.hex).toBe(library.creationBytecode!.hex)
+      	})
+      
+      	test('explains bytecode compiled without link references', () => {
+      		const compiler = new Compiler({
+      			cacheEnabled: false,
+      			solcSettings: { outputSelection: { '*': { '*': ['abi', 'evm.bytecode.object'] } } },
+      		})
+      		const { consumer } = compileConsumer(compiler)
+      		expect(consumer.unlinkedCreationBytecode?.linkReferences).toEqual({})
+      		expect(() => consumer.linkLibraries({ MathLib: ADDRESS })).toThrow(
+      			'Request evm.bytecode.linkReferences and evm.deployedBytecode.linkReferences in outputSelection.',
+      		)
+      	})
+      
+      	test('replacing bytecode by hand discards the unlinked version', () => {
+      		const { consumer } = compileConsumer()
+      		const replaced = consumer.withCreationBytecode('0x6000')
+      		expect(replaced.unlinkedCreationBytecode).toBeNull()
+      		expect(replaced.unlinkedDeployedBytecode).not.toBeNull()
+      		expect(replaced.linkLibraries({ MathLib: ADDRESS }).creationBytecode?.hex).toBe('0x6000')
+      	})
+      })
+    </spec-file>
+
     <spec-file path="test/logger.spec.ts" format="typescript">
       import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
       import { join } from 'node:path'
@@ -3427,7 +3757,10 @@
       	type CompilerError,
       	Contract,
       	type ContractBytecode,
+      	type LibraryAddresses,
+      	type LinkReference,
       	type SourceArtifacts,
+      	type UnlinkedBytecode,
       } from '../build/index.js'
       
       type Expect<T extends true> = T
@@ -3751,6 +4084,24 @@
       type _ContractFromSolcWithMutationState = Expect<
       	Equal<ContractInstanceState<typeof contractFromSolcWithMutation>['address'], `0x${string}`>
       >
+      
+      type _ContractFromSolcUnlinkedBytecode = Expect<
+      	Equal<ContractFromSolcInstance['unlinkedCreationBytecode'], UnlinkedBytecode | null>
+      >
+      type _UnlinkedBytecodeReferences = Expect<
+      	Equal<UnlinkedBytecode['linkReferences'], Record<string, Record<string, LinkReference[]>>>
+      >
+      type _ContractNameOnlyUnlinkedBytecode = Expect<Equal<ContractNameOnly['unlinkedCreationBytecode'], undefined>>
+      
+      // Never called: the libraries do not exist, only the types matter here.
+      const _linkContract = () =>
+      	contractFromSolcWithMutation.linkLibraries({ MathLib: '0xbeef', 'src/Other.sol': { Other: '0xbeef' } })
+      type ContractLinked = ReturnType<typeof _linkContract>
+      type _ContractLinkedCreationBytecode = Expect<Equal<ContractLinked['creationBytecode'], ContractBytecode | null>>
+      type _ContractLinkedClearsUnlinked = Expect<Equal<ContractLinked['unlinkedDeployedBytecode'], null>>
+      type _ContractLinkedKeepsAddress = Expect<Equal<ContractLinked['address'], `0x${string}`>>
+      // @ts-expect-error Library addresses must carry the 0x prefix.
+      const _unprefixedLibrary: LibraryAddresses = { MathLib: 'beef' }
     </spec-file>
 
   </test-suite>
