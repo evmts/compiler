@@ -30,7 +30,9 @@ Zig bindings for Solidity, Yul and Vyper on Node.js and Bun. The package uses lo
 
 ## Migration from the Rust binding
 
-The package keeps its name and five JavaScript classes. The compiler bridge uses Zig and stable Node-API calls. Use a trusted project directory and compiler installation. The default in-memory cache holds one complete successful request per instance. Inline Solidity in synthetic projects also writes the source and a standard JSON artifact under `.tevm`. Existing Foundry caches are left alone. New instances compile afresh.
+The package keeps its name and five JavaScript classes. The compiler bridge uses Zig and stable Node-API calls. Use a trusted project directory and compiler installation. The default in-memory cache holds one complete successful request per instance. Reopened projects also reuse checksummed responses under `.tevm/cache/zig-v1`. The key includes a digest of the selected solc binary and the complete standard JSON input. Use a trusted workspace, since a writer with directory access can replace the cache. Existing Foundry caches are left alone.
+
+Inline Solidity in synthetic projects writes the source and a standard JSON artifact under `.tevm`. Project and single-contract builds publish per-contract JSON in the project's `artifacts/tevm-zig` subdirectory. Set `buildInfoEnabled` to include the input, output, version and build ID in a separate build record. Set `noArtifacts` to suppress all disk writes. The native cache and artifact formats are specific to this package.
 
 Foundry projects use the default TOML profile. Hardhat projects read the newest build-info JSON and do not execute JavaScript configuration. Project builds use one installed compiler version. Supply all files for a hermetic source map. Use `compileProject` to resolve filesystem dependencies, which bypass the memory cache. See the [native API guide](https://github.com/evmts/compiler/blob/main/libs/compiler/zig/README.md) for limits and verification.
 

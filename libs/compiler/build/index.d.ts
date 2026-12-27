@@ -279,7 +279,7 @@ export interface CompilerConfigOptions {
   language?: CompilerLanguage | undefined
   /**
    * Partial `solc` settings merged on top of Foundry's defaults. Useful for tweaking optimiser
-   * runs, metadata output, or per-path remappings without rebuilding the Rust crate.
+   * runs, metadata output, or per-path remappings without changing project configuration.
    */
   solcSettings?: CompilerSettings | undefined
   /** Nested Vyper-specific configuration. Falls back to environment defaults when omitted. */
@@ -290,13 +290,12 @@ export interface CompilerConfigOptions {
    */
   cacheEnabled?: boolean | undefined
   /**
-   * Prevents network access during compilation. Defaults to `false` so Foundry can download
-   * missing remappings when necessary.
+   * Kept for compatibility. Compilation always uses local executables and dependencies.
    */
   offlineMode?: boolean | undefined
   /** Skips writing artifacts to disk when `true`. Defaults to `false`. */
   noArtifacts?: boolean | undefined
-  /** Emits Foundry build-info files when `true`. Defaults to `false`. */
+  /** Emits standard JSON build records when `true`. Defaults to `false`. */
   buildInfoEnabled?: boolean | undefined
   /**
    * Normalises emitted paths to use forward slashes. Defaults to `true` for cross-platform
@@ -304,11 +303,10 @@ export interface CompilerConfigOptions {
    */
   slashPaths?: boolean | undefined
   /**
-   * Explicit solc job count. Defaults to letting Foundry auto-detect; set this when you want a
-   * deterministic concurrency level inside CI.
+   * Compatibility option. Each native compiler processes a single standard JSON job at a time.
    */
   solcJobs?: number | undefined
-  /** Emits minimal artifact output when `true` (Foundry's sparse output mode). Defaults to `false`. */
+  /** Compatibility option. Use solcSettings.outputSelection for sparse output. */
   sparseOutput?: boolean | undefined
   /**
    * Additional filesystem roots forwarded to solc's `--allow-paths`. Provide absolute paths or

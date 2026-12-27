@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict')
-const { mkdtempSync, realpathSync, rmSync, writeFileSync } = require('node:fs')
+const { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { test } = require('node:test')
@@ -38,4 +38,101 @@ test('resolves Solidity imports and returns the same native artifact from the pr
 	assert.equal(cachedSource.contracts.Counter.creationBytecode.hex, contract.creationBytecode.hex)
 	assert.equal(cachedSource.solcVersion, first.artifacts[path].solcVersion)
 	assert.deepEqual(cachedSource.ast.sourceUnit(), first.artifacts[path].ast.sourceUnit())
+})
+
+function workspace(t) {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'tevm-native-test-')))
+	t.after(() => rmSync(root, { recursive: true, force: true }))
+	return root
+}
+
+test('reopens the project cache, rejects corrupt entries, and keeps settings and versions separate', (t) => {
+	const root = workspace(t)
+	const file = join(root, 'A.sol')
+	writeFileSync(file, 'contract A { function f(uint i) external pure returns(uint) {return i+1;} }')
+	const compile = (opts) => Compiler.fromRoot(root, opts).compileProject()
+	const result = compile()
+	assert.ok(result.artifactsJson.contracts[file])
+	const hit = compile()
+	assert.deepEqual(hit.artifactsJson.contracts, {})
+	assert.deepEqual(hit.artifacts[file].toJson(), result.artifacts[file].toJson())
+	const dir = join(root, '.tevm/cache/zig-v1')
+	const [entry] = readdirSync(dir)
+	writeFileSync(join(dir, entry), 'damaged')
+	assert.ok(compile().artifactsJson.contracts[file])
+	const optimized = compile({ solcSettings: { optimizer: { enabled: true } } })
+	assert.ok(optimized.artifactsJson.contracts[file])
+	assert.notEqual(optimized.artifact.contracts.A.creationBytecode.hex, hit.artifact.contracts.A.creationBytecode.hex)
+	const other = compile({ solcVersion: '0.8.29' })
+	assert.equal(other.artifact.solcVersion, '0.8.29')
+	assert.ok(other.artifactsJson.contracts[file])
+	writeFileSync(file, 'contract B {}')
+	assert.equal(compile().artifact.contracts.B.name, 'B')
+})
+
+test('explicitly disabled writes leave the project clean', (t) => {
+	const root = workspace(t)
+	writeFileSync(join(root, 'A.sol'), 'contract A{}')
+	const compiler = Compiler.fromRoot(root, { noArtifacts: true, buildInfoEnabled: true })
+	assert.equal(compiler.compileProject().artifact.contracts.A.name, 'A')
+	assert.equal(compiler.compileSource('contract B{}').artifact.contracts.B.name, 'B')
+	assert.deepEqual(readdirSync(root), ['A.sol'])
+})
+
+test('Foundry pin, ignored directories, artifacts and build records survive project reopening', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'src/skip'), { recursive: true })
+	mkdirSync(join(root, 'src/skipper'))
+	writeFileSync(join(root, 'foundry.toml'), '[profile.default]\nsolc_version = "0.8.29"\noptimizer = true\n')
+	writeFileSync(join(root, 'src/skip/Bad.sol'), 'bad source')
+	const file = join(root, 'src/skipper/C.sol')
+	writeFileSync(file, 'contract C {}')
+	const c = Compiler.fromFoundryRoot(root, { ignoredPaths: ['src/skip'], buildInfoEnabled: true })
+	const result = c.compileProject()
+	assert.equal(result.hasCompilerErrors(), false)
+	assert.equal(result.artifact.solcVersion, '0.8.29')
+	const { artifacts, buildInfos } = c.getPaths()
+	const [record] = readdirSync(buildInfos)
+	const data = JSON.parse(readFileSync(join(buildInfos, record), 'utf8'))
+	assert.equal(data.solcVersion, '0.8.29')
+	assert.equal(data.input.settings.optimizer.enabled, true)
+	assert.equal(data.input.sources[file].content, 'contract C {}')
+	assert.ok(data.output.contracts[file].C)
+	const dir = join(artifacts, 'tevm-zig')
+	const [entry] = readdirSync(dir)
+	assert.equal(JSON.parse(readFileSync(join(dir, entry), 'utf8')).contractName, 'C')
+	assert.equal(c.compileProject({ solcVersion: '0.8.30' }).artifact.solcVersion, '0.8.30')
+	assert.equal(c.compileProject().artifact.solcVersion, '0.8.29')
+})
+
+test('explicit search paths bypass memoization and observe dependency edits', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'lib'))
+	const path = join(root, 'lib/Base.sol')
+	const compiler = Compiler.fromRoot(root, { includePaths: ['lib'] })
+	assert.ok(compiler.getPaths().includePaths.includes(join(root, 'lib')))
+	const compile = () => {
+		const out = compiler.compileSources({ 'C.sol': 'import "Base.sol"; contract C is Base {}' })
+		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.diagnostics))
+		return out.artifacts['C.sol'].contracts.C.deployedBytecode.hex
+	}
+	writeFileSync(path, 'contract Base { function f() public pure returns(uint){return 1;} }')
+	const first = compile()
+	writeFileSync(path, 'contract Base { function f() public pure returns(uint){return 2;} }')
+	assert.notEqual(compile(), first)
+})
+
+test('Vyper diagnostics preserve the source location and backend category', () => {
+	const compiler = new Compiler({
+		language: 'vyper',
+		cacheEnabled: false,
+		vyperSettings: { optimize: 'gas', searchPaths: ['.'] },
+	})
+	const out = compiler.compileSource('bad')
+	assert.equal(out.hasCompilerErrors(), true)
+	const [error] = out.diagnostics
+	assert.equal(error.component, 'vyper')
+	assert.equal(error.errorType, 'Vyper')
+	assert.equal(error.vyperSourceLocation.file, '__VIRTUAL__.vy')
+	assert.equal(out.artifactsJson.errors[0].sourceLocation.file, '__VIRTUAL__.vy')
 })

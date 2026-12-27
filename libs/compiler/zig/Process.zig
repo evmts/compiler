@@ -7,6 +7,9 @@ const String = []const u8;
 const Language = @import("Input.zig").Language;
 
 pub const Options = struct {
+    /// A trusted, writable directory. Requires an absolute solc path.
+    cache_dir: ?String = null,
+    capture_input: bool = false,
     solc: String = "solc",
     vyper: String = "vyper",
     /// null makes solc hermetic: imports must be supplied in the source map.

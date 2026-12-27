@@ -64,7 +64,12 @@ const b = out.contract("B.sol", "B") orelse return error.MissingContract;
   The key is the entire encoded request. Source order can affect hits.
   Filesystem imports, Vyper and unsuccessful compiles bypass admission.
   Use `clearCache` or recreate the instance after replacing an executable.
-  There is no persistent cache migration. The input and output byte limits
+  Set `Options.cache_dir` with an absolute solc path for cross-instance reuse.
+  This hashes the compiler binary once per instance, keys on the full standard
+  JSON input, bounds entry size, checks for accidental corruption and publishes
+  atomically. Clear old entries by removing this dedicated directory. Only use
+  a trusted directory. For exact input capture, set `capture_input` and read
+  `out.input`. The input and output byte limits
   bound serialized data. Use OS process isolation and resource limits when
   compiling untrusted inputs.
 
@@ -87,11 +92,12 @@ Node binding uses libc, N-API and a separate worker for release downloads.
 It forwards PATH and HOME to compiler processes on Unix.
 
 The JS package preserves the original npm name and defaults to Zig. The
-in-memory cache is per compiler. Synthetic inline Solidity builds also write
+in-memory cache is per compiler. The package also caches successful hermetic
+requests on disk under `.tevm/cache/zig-v1`. Synthetic inline Solidity builds also write
 their virtual source, a standard JSON snapshot under `.tevm/out/tevm-zig`
-and an index if no cache file exists. They never consume old disk caches.
-Use `cacheEnabled: false` for ephemeral builds or `noArtifacts: true` to
-suppress these writes. The Rust bridge is built separately for comparisons.
+and an index if no cache file exists. They never consume historical Foundry cache files.
+Use `noArtifacts: true` to suppress disk writes. Use `cacheEnabled: false` to
+disable both cache layers. The Rust bridge is built separately for comparisons.
 Remove the checkout's Zig output and local cache with `rm -rf zig-out .zig-cache zig-pkg`
 when finished.
 

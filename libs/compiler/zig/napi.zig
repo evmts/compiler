@@ -59,6 +59,9 @@ const Session = struct {
         solc: String = "solc",
         vyper: String = "vyper",
         root: ?String = null,
+        svm: ?String = null,
+        version: ?String = null,
+        paths: tevm.Project.SearchPaths = .{},
         layout: tevm.Project.Layout = .synthetic,
         path: String = "",
         home: String = "",
@@ -92,6 +95,24 @@ const Session = struct {
         errdefer session.compiler.deinit();
         session.project = if (options.root) |root| try tevm.Project.open(gpa, io, root, options.layout) else null;
         errdefer if (session.project) |*project| project.deinit();
+        if (session.project) |*project| {
+            try project.addSearchPaths(options.paths);
+            if (options.version) |v| {
+                session.init_options.version = try tevm.Solc.releaseVersion(v);
+                if (project.solc_version != null) project.solc_version = session.init_options.version;
+            } else session.init_options.version = project.solc_version orelse "0.8.30";
+            if (options.svm) |dir| {
+                session.compiler.options.solc = try tevm.Solc.executable(a, dir, session.init_options.version.?);
+                if (options.cache) {
+                    session.compiler.options.cache_dir = try std.fs.path.join(a, &.{ project.paths.root, ".tevm/cache/zig-v1" });
+                }
+            }
+            if (options.paths.include.len + options.paths.allow.len + options.paths.libraries.len != 0) {
+                session.compiler.options.base_path = project.paths.root;
+                session.compiler.options.include_paths = try std.mem.concat(a, String, &.{ project.paths.include_paths, project.paths.libraries });
+                session.compiler.options.allow_paths = project.paths.allowed_paths;
+            }
+        }
         var invoke: Value = undefined;
         try check(napi_create_function(env, "invoke", 6, call, session, &invoke));
         try check(napi_add_finalizer(env, invoke, session, finalize, null, null));
@@ -109,7 +130,7 @@ const Session = struct {
 };
 
 const Request = struct {
-    op: enum { compile, files, project, contract, paths, parse, shadow, edges, variables, functions, validate, installed, install, hex },
+    op: enum { compile, files, project, contract, paths, defaults, parse, shadow, edges, variables, functions, validate, installed, install, hex },
     language: tevm.Language = .solidity,
     sources: []const tevm.Source = &.{},
     files: []const String = &.{},
@@ -119,6 +140,7 @@ const Request = struct {
     @"inline": bool = false,
     override: bool = false,
     no_artifacts: bool = false,
+    build_info: bool = false,
     token: ?u32 = null,
     fragment_ast: bool = false,
     name: ?String = null,
@@ -182,6 +204,36 @@ fn persist(a: Allocator, io: std.Io, project: tevm.Project, source: String, cont
     try publish(io, project.paths.cache, "{\"format\":\"tevm-zig-1\",\"artifacts\":\".tevm/out/tevm-zig\"}", false);
 }
 
+const Sha256 = std.crypto.hash.sha2.Sha256;
+
+fn writeBuildInfo(a: Allocator, io: std.Io, project: tevm.Project, version: String, out: tevm.Output) !void {
+    const input = out.input orelse return error.MissingCompilerInput;
+    const raw = try encode(a, out.raw);
+    var h = Sha256.init(.{});
+    h.update(version);
+    h.update(input);
+    h.update(raw);
+    const id = try std.fmt.allocPrint(a, "{x}", .{&h.finalResult()});
+    const filename = try std.fmt.allocPrint(a, "tevm-{s}.json", .{id});
+    const path = try std.fs.path.join(a, &.{ project.paths.build_infos, filename });
+    const bytes = try std.fmt.allocPrint(a, "{{\"id\":\"{s}\",\"solcVersion\":\"{s}\",\"input\":{s},\"output\":{s}}}", .{ id, version, input, raw });
+    try publish(io, path, bytes, true);
+}
+
+fn writeArtifacts(a: Allocator, io: std.Io, project: tevm.Project, out: tevm.Output) !void {
+    for (out.contracts) |contract| {
+        // Compiler output and source path strings never become path components.
+        var h = Sha256.init(.{});
+        h.update(contract.source_path);
+        h.update(&.{0});
+        h.update(contract.name);
+        const filename = try std.fmt.allocPrint(a, "{x}.json", .{&h.finalResult()});
+        const path = try std.fs.path.join(a, &.{ project.paths.artifacts, "tevm-zig", filename });
+        const data = try encode(a, .{ .sourcePath = contract.source_path, .contractName = contract.name, .contract = contract.raw });
+        try publish(io, path, data, true);
+    }
+}
+
 fn dispatch(s: *Session, a: Allocator, req: Request) !String {
     const compiler = &s.compiler;
     if (!s.init_options.cache) compiler.clearCache();
@@ -193,9 +245,15 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
             return "null";
         },
         .hex => return encode(a, try (try tevm.Bytecode.fromHex(a, req.target)).toHex(a)),
+        .defaults => return encode(a, .{ .version = s.init_options.version, .settings = (s.project orelse return error.MissingProject).settings }),
         .paths => return encode(a, (s.project orelse return error.MissingProject).paths),
         .compile, .files, .project, .contract => {
             const project = s.project;
+            const dir = compiler.options.cache_dir;
+            defer compiler.options.cache_dir = dir;
+            if (req.no_artifacts) compiler.options.cache_dir = null;
+            compiler.options.capture_input = req.build_info and !req.no_artifacts;
+            defer compiler.options.capture_input = false;
             var language = req.language;
             var sources = req.sources;
             var virtual: ?String = null;
@@ -209,7 +267,7 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
             }
             if (req.op == .files) sources = try loadFiles(a, compiler.io, req, &language);
             var out = switch (req.op) {
-                .compile => (try compiler.compileWithMemo(language, sources, req.settings, if (use_virtual) null else req.token)) orelse return "null",
+                .compile => (try compiler.compileWithMemo(language, sources, req.settings, if (use_virtual or req.build_info) null else req.token)) orelse return "null",
                 .files => try compiler.compileSources(language, sources, req.settings),
                 .project => try (s.project orelse return error.MissingProject).compileProject(compiler, req.settings),
                 .contract => try (s.project orelse return error.MissingProject).compileContract(compiler, req.target, req.settings),
@@ -217,6 +275,16 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
             };
             defer out.deinit();
             try checkDepth(out.raw, 0);
+            if (!req.no_artifacts and !out.hasCompilerErrors()) {
+                if (project) |workspace| {
+                    if (req.op == .project or req.op == .contract) {
+                        if (!out.cache_hit) try writeArtifacts(a, compiler.io, workspace, out);
+                    }
+                    if (req.build_info and language != .vyper) {
+                        try writeBuildInfo(a, compiler.io, workspace, s.init_options.version.?, out);
+                    }
+                }
+            }
             if (virtual) |file| {
                 if (!req.no_artifacts and !out.hasCompilerErrors() and !out.cache_hit) {
                     try persist(a, compiler.io, project.?, file, sources[0].content, out.raw);
@@ -224,6 +292,7 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
             }
             return encode(a, .{
                 .raw = out.raw,
+                .solcVersion = s.init_options.version,
                 .token = if (req.op == .compile and !use_virtual and s.init_options.cache) out.memo_token else null,
                 .project = use_virtual or req.op == .project or req.op == .contract,
                 .virtual = virtual,

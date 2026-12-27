@@ -62,8 +62,10 @@ function checkOptions(opts) {
 
 function settings(opts, language) {
 	if (language === 'vyper') {
-		if (!opts.vyperSettings) return {}
-		const { path, searchPaths, ...options } = opts.vyperSettings
+		if (!opts.vyperSettings && !opts.includePaths && !opts.libraryPaths) return {}
+		const { path, searchPaths, ...options } = opts.vyperSettings ?? {}
+		const paths = [...(searchPaths ?? []), ...(opts.includePaths ?? []), ...(opts.libraryPaths ?? [])]
+		if (paths.length) options.search_paths = paths
 		options.outputSelection ??= {
 			'*': ['abi', 'evm.bytecode.object', 'evm.deployedBytecode.object', 'evm.methodIdentifiers', 'ast'],
 		}
@@ -101,14 +103,34 @@ function settings(opts, language) {
 let contractLogging
 function open(opts, project) {
 	checkOptions(opts)
-	const version = (opts.solcVersion ?? '0.8.30').trim().replace(/^v/, '')
-	const solc = join(svm(), version, `solc-${version}${process.platform === 'win32' ? '.exe' : ''}`)
-	if (opts.language !== 'vyper' && !Compiler.isSolcVersionInstalled(version)) {
-		throw new Error(`Solc ${version} is not installed. Call installSolcVersion first.`)
+	const version = opts.solcVersion?.trim().replace(/^v/, '')
+	const preflight = version ?? '0.8.30'
+	const check = (release) => {
+		if (opts.language !== 'vyper' && !Compiler.isSolcVersionInstalled(release)) {
+			throw new Error(`Solc ${release} is not installed. Call installSolcVersion first.`)
+		}
 	}
-	return create(
-		JSON.stringify({ ...env(), solc, vyper: opts.vyperSettings?.path, ...project, cache: opts.cacheEnabled }),
+	if (version != null || !project || project.layout === 'synthetic') check(preflight)
+	const solc = join(svm(), preflight, `solc-${preflight}${process.platform === 'win32' ? '.exe' : ''}`)
+	const session = create(
+		JSON.stringify({
+			...env(),
+			solc,
+			svm: svm(),
+			version,
+			vyper: opts.vyperSettings?.path,
+			...project,
+			cache: opts.cacheEnabled,
+			paths: {
+				include: opts.includePaths,
+				allow: opts.allowPaths,
+				libraries: opts.libraryPaths,
+				ignore: opts.ignoredPaths,
+			},
+		}),
 	)
+	if (version == null && project && project.layout !== 'synthetic') check(call(session, { op: 'defaults' }).version)
+	return session
 }
 
 class Compiler {
@@ -152,21 +174,39 @@ class Compiler {
 		checkOptions(opts)
 		const base = this.#options
 		const options = { ...base, ...opts, solcSettings: { ...base.solcSettings, ...opts.solcSettings } }
-		if (this.#project.layout !== 'synthetic' && (req.op === 'project' || req.op === 'contract')) {
-			options.solcSettings = opts.solcSettings
-		}
-		const session = ['solcVersion', 'cacheEnabled', 'vyperSettings'].some(
-			(key) => key in opts && opts[key] !== base[key],
-		)
+		const session = [
+			'solcVersion',
+			'cacheEnabled',
+			'vyperSettings',
+			'includePaths',
+			'allowPaths',
+			'libraryPaths',
+			'ignoredPaths',
+		].some((key) => key in opts && opts[key] !== base[key])
 			? open(options, this.#project)
 			: this.#session
-		const language = req.language ?? options.language ?? 'solidity'
+		if (this.#project.layout !== 'synthetic' && (req.op === 'project' || req.op === 'contract')) {
+			const { settings: profile } = call(session, { op: 'defaults' })
+			options.solcSettings = {
+				...base.solcSettings,
+				...present({
+					optimizer: profile.optimizer,
+					evmVersion: profile.evm_version,
+					viaIr: profile.via_ir,
+					remappings: profile.remappings?.length ? profile.remappings : undefined,
+				}),
+				...opts.solcSettings,
+			}
+		}
+		const inferred = req.op === 'files' && req.files[0]?.endsWith('.vy') ? 'vyper' : 'solidity'
+		const language = req.language ?? (req.op === 'files' ? inferred : options.language) ?? 'solidity'
 		const canReuse = session === this.#session && req.op === 'compile'
 		const memo = canReuse ? this.#memo : undefined
 		const response = call(session, {
 			...req,
 			settings: settings(options, language),
 			no_artifacts: options.noArtifacts,
+			build_info: options.buildInfoEnabled,
 			token: memo?.token,
 		})
 		if (response === null) return new CompileOutput(memo.output, internal)
@@ -444,6 +484,17 @@ function byAbiKind(a, b) {
 	return order || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
 }
 
+function vyperDiagnostic({ message, formattedMessage, severity, sourceLocation: location }) {
+	const vyperSourceLocation =
+		location &&
+		present({
+			file: location.file,
+			line: location.lineno,
+			column: location.col_offset,
+		})
+	return present({ message, formattedMessage, severity, component: 'vyper', errorType: 'Vyper', vyperSourceLocation })
+}
+
 function diagnostic({ type, errorCode, ...rest }) {
 	return present({ ...rest, errorType: type, errorCode: errorCode == null ? undefined : Number(errorCode) })
 }
@@ -461,7 +512,16 @@ class CompileOutput {
 		}
 		const { raw = {}, selected, cacheHit, project, virtual, language } = response
 		const vyper = (language ?? opts.language) === 'vyper'
-		this.#diagnostics = (raw.errors ?? []).map(diagnostic)
+		this.#diagnostics = (raw.errors ?? []).map(vyper ? vyperDiagnostic : diagnostic)
+		if (vyper && raw.errors)
+			raw.errors = raw.errors.map(({ message, formattedMessage, severity, sourceLocation }) =>
+				present({
+					message,
+					formattedMessage,
+					severity,
+					sourceLocation: sourceLocation && { lineno: null, col_offset: null, ...sourceLocation },
+				}),
+			)
 		raw.sources ??= {}
 		raw.contracts ??= {}
 		if (vyper) delete raw.compiler
@@ -509,7 +569,7 @@ class CompileOutput {
 					present({
 						sourcePath,
 						sourceId: file.id,
-						solcVersion: vyper ? undefined : (opts.solcVersion ?? '0.8.30'),
+						solcVersion: vyper ? undefined : (response.solcVersion ?? opts.solcVersion ?? '0.8.30'),
 						ast,
 						contracts: Object.fromEntries(contracts),
 					}),

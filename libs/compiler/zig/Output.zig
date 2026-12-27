@@ -9,6 +9,8 @@ const String = []const u8;
 /// The parsed tree preserves backend-specific fields and arbitrary output selections.
 arena: *std.heap.ArenaAllocator,
 raw: Value,
+/// Set when capture_input requests a reproducible build record.
+input: ?String = null,
 diagnostics: []const Diagnostic,
 contracts: []const Contract,
 cache_hit: bool = false,

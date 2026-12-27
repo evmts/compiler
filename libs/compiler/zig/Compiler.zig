@@ -1,6 +1,7 @@
 const std = @import("std");
 const Input = @import("Input.zig");
 const Output = @import("Output.zig");
+const DiskCache = @import("DiskCache.zig");
 const Process = @import("Process.zig");
 const Allocator = std.mem.Allocator;
 const String = []const u8;
@@ -37,6 +38,7 @@ pub fn Compiler(comptime config: Config) type {
         allocator: Allocator,
         io: Io,
         options: Options,
+        binary_digest: ?DiskCache.Digest = null,
         generation: if (config.cache_bytes != 0) u32 else void = if (config.cache_bytes != 0) 0 else {},
         cache: if (config.cache_bytes != 0) ?Cache else void = if (config.cache_bytes != 0) null else {},
 
@@ -53,6 +55,13 @@ pub fn Compiler(comptime config: Config) type {
         pub fn deinit(self: *Self) void {
             self.clearCache();
             self.* = undefined;
+        }
+
+        fn decode(self: *Self, request: String, bytes: String) !Output {
+            var out = try Output.parse(self.allocator, bytes);
+            errdefer out.deinit();
+            if (self.options.capture_input) out.input = try out.arena.allocator().dupe(u8, request);
+            return out;
         }
 
         pub fn compileSource(self: *Self, language: Input.Language, content: String, settings: Input.Settings) !Output {
@@ -103,20 +112,36 @@ pub fn Compiler(comptime config: Config) type {
                     if (std.mem.eql(u8, cache.request, request)) {
                         const id = if (self.generation < std.math.maxInt(u32)) self.generation else null;
                         if (id != null and token == id) return null;
-                        var out = try Output.parse(a, cache.response);
+                        var out = try self.decode(request, cache.response);
                         out.memo_token = id;
                         out.cache_hit = true;
                         return out;
                     }
                 }
             }
-            const response = try config.backend.run(a, self.io, self.options, language, request, config.max_output_bytes);
+            var disk: ?DiskCache = null;
+            defer if (disk) |entry| entry.deinit(a);
+            const remaining = config.cache_bytes -| request.len;
+            if (eligible and config.backend == Process and remaining != 0) {
+                if (self.options.cache_dir) |dir| {
+                    if (self.binary_digest == null) self.binary_digest = try DiskCache.executableDigest(self.io, self.options.solc);
+                    disk = try DiskCache.init(a, dir, self.binary_digest.?, request);
+                }
+            }
+            const saved = if (disk) |entry| try entry.load(a, self.io, @min(remaining, config.max_output_bytes)) else null;
+            const response = saved orelse try config.backend.run(a, self.io, self.options, language, request, config.max_output_bytes);
             defer if (!retained) a.free(response);
             if (response.len > config.max_output_bytes) return error.StreamTooLong;
-            var out = try Output.parse(a, response);
+            var out = try self.decode(request, response);
+            errdefer out.deinit();
             if (config.cache_bytes != 0 and eligible and !out.hasCompilerErrors() and
                 request.len <= config.cache_bytes and response.len <= config.cache_bytes - request.len)
             {
+                if (disk) |entry| {
+                    if (saved == null) {
+                        try entry.save(self.io, response);
+                    } else out.cache_hit = true;
+                }
                 self.clearCache();
                 self.cache = .{ .request = request, .response = response };
                 self.generation +|= 1;

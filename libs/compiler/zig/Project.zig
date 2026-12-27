@@ -68,6 +68,7 @@ layout: Layout,
 paths: Paths,
 settings: Input.Settings,
 solc_version: ?String,
+ignored_paths: []const String = &.{},
 
 pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project {
     const arena = try allocator.create(std.heap.ArenaAllocator);
@@ -195,6 +196,40 @@ fn resolveAll(a: Allocator, root: String, paths: []const String, with_root: bool
     return items;
 }
 
+pub const SearchPaths = struct {
+    include: []const String = &.{},
+    allow: []const String = &.{},
+    libraries: []const String = &.{},
+    ignore: []const String = &.{},
+};
+
+/// Resolve paths relative to the canonical project root and own them for
+/// this project lifetime. Prepare all slices before changing project state.
+pub fn addSearchPaths(self: *Project, extra: SearchPaths) !void {
+    const a = self.arena.allocator();
+    var paths = self.paths;
+    inline for (.{ "include_paths", "allowed_paths", "libraries" }, .{ extra.include, extra.allow, extra.libraries }) |name, values| {
+        if (values.len != 0) {
+            @field(paths, name) = try std.mem.concat(a, String, &.{
+                @field(paths, name), try resolveAll(a, paths.root, values, false),
+            });
+        }
+    }
+    const ignored = try std.mem.concat(a, String, &.{
+        self.ignored_paths, try resolveAll(a, paths.root, extra.ignore, false),
+    });
+    self.ignored_paths = ignored;
+    self.paths = paths;
+}
+
+fn ignoredPath(self: Project, name: String) bool {
+    for (self.ignored_paths) |prefix| {
+        if (!std.mem.startsWith(u8, name, prefix)) continue;
+        if (name.len == prefix.len or std.fs.path.isSep(name[prefix.len])) return true;
+    }
+    return false;
+}
+
 fn less(_: void, a: String, b: String) bool {
     return std.mem.lessThan(u8, a, b);
 }
@@ -213,12 +248,22 @@ pub fn sourceFiles(self: Project, a: Allocator, io: Io, language: Input.Language
     while (try walker.next(io)) |item| {
         if (item.kind == .directory) {
             if (item.basename[0] == '.' or std.mem.eql(u8, item.basename, "node_modules")) continue;
+            if (self.ignored_paths.len != 0) {
+                const name = try path.join(a, &.{ self.paths.sources, item.path });
+                defer a.free(name);
+                if (self.ignoredPath(name)) continue;
+            }
             try walker.enter(io, item);
         } else if (item.kind == .file) {
             const lang = Input.Language.fromPath(item.path) catch continue;
             if (lang != language) continue;
             try files.ensureUnusedCapacity(a, 1);
-            files.appendAssumeCapacity(try path.join(a, &.{ self.paths.sources, item.path }));
+            const name = try path.join(a, &.{ self.paths.sources, item.path });
+            if (self.ignoredPath(name)) {
+                a.free(name);
+                continue;
+            }
+            files.appendAssumeCapacity(name);
         }
     }
     std.mem.sortUnstable(String, files.items, {}, less);

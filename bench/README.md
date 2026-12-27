@@ -49,4 +49,11 @@ Reopening a compiler, changing a source or resolving filesystem imports
 does not get this speedup. The edge workload batches both snippets and
 selector parsing in one solc process.
 
+A [second paired run with persistent caching enabled](results/apple-m3-max-persistent.json)
+measured warm medians of 0.155 ms against Rust's 4.849 ms for the two-file
+case and 0.419 ms against 19.001 ms for 20 files. The cached cases exercise
+a retained compiler after initial setup. They exclude the one-time executable
+digest and disk lookup. Timings varied with load between runs. Compare the
+two implementations within each paired run.
+
 For native Zig library measurements, see the [probe instructions](../libs/compiler/zig/README.md#migration-and-verification).

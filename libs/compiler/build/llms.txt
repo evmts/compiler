@@ -70,7 +70,9 @@
     
     ## Migration from the Rust binding
     
-    The package keeps its name and five JavaScript classes. The compiler bridge uses Zig and stable Node-API calls. Use a trusted project directory and compiler installation. The default in-memory cache holds one complete successful request per instance. Inline Solidity in synthetic projects also writes the source and a standard JSON artifact under `.tevm`. Existing Foundry caches are left alone. New instances compile afresh.
+    The package keeps its name and five JavaScript classes. The compiler bridge uses Zig and stable Node-API calls. Use a trusted project directory and compiler installation. The default in-memory cache holds one complete successful request per instance. Reopened projects also reuse checksummed responses under `.tevm/cache/zig-v1`. The key includes a digest of the selected solc binary and the complete standard JSON input. Use a trusted workspace, since a writer with directory access can replace the cache. Existing Foundry caches are left alone.
+    
+    Inline Solidity in synthetic projects writes the source and a standard JSON artifact under `.tevm`. Project and single-contract builds publish per-contract JSON in the project's `artifacts/tevm-zig` subdirectory. Set `buildInfoEnabled` to include the input, output, version and build ID in a separate build record. Set `noArtifacts` to suppress all disk writes. The native cache and artifact formats are specific to this package.
     
     Foundry projects use the default TOML profile. Hardhat projects read the newest build-info JSON and do not execute JavaScript configuration. Project builds use one installed compiler version. Supply all files for a hermetic source map. Use `compileProject` to resolve filesystem dependencies, which bypass the memory cache. See the [native API guide](https://github.com/evmts/compiler/blob/main/libs/compiler/zig/README.md) for limits and verification.
     
@@ -575,7 +577,7 @@
       language?: CompilerLanguage | undefined
       /**
        * Partial `solc` settings merged on top of Foundry's defaults. Useful for tweaking optimiser
-       * runs, metadata output, or per-path remappings without rebuilding the Rust crate.
+       * runs, metadata output, or per-path remappings without changing project configuration.
        */
       solcSettings?: CompilerSettings | undefined
       /** Nested Vyper-specific configuration. Falls back to environment defaults when omitted. */
@@ -586,13 +588,12 @@
        */
       cacheEnabled?: boolean | undefined
       /**
-       * Prevents network access during compilation. Defaults to `false` so Foundry can download
-       * missing remappings when necessary.
+       * Kept for compatibility. Compilation always uses local executables and dependencies.
        */
       offlineMode?: boolean | undefined
       /** Skips writing artifacts to disk when `true`. Defaults to `false`. */
       noArtifacts?: boolean | undefined
-      /** Emits Foundry build-info files when `true`. Defaults to `false`. */
+      /** Emits standard JSON build records when `true`. Defaults to `false`. */
       buildInfoEnabled?: boolean | undefined
       /**
        * Normalises emitted paths to use forward slashes. Defaults to `true` for cross-platform
@@ -600,11 +601,10 @@
        */
       slashPaths?: boolean | undefined
       /**
-       * Explicit solc job count. Defaults to letting Foundry auto-detect; set this when you want a
-       * deterministic concurrency level inside CI.
+       * Compatibility option. Each native compiler processes a single standard JSON job at a time.
        */
       solcJobs?: number | undefined
-      /** Emits minimal artifact output when `true` (Foundry's sparse output mode). Defaults to `false`. */
+      /** Compatibility option. Use solcSettings.outputSelection for sparse output. */
       sparseOutput?: boolean | undefined
       /**
        * Additional filesystem roots forwarded to solc's `--allow-paths`. Provide absolute paths or
