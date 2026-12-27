@@ -358,3 +358,95 @@ test('Foundry remappings combine TOML, text files and discovered library sources
 	assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.diagnostics))
 	assert.ok(out.artifact.contracts.D)
 })
+
+test('Hardhat settings survive per-call overrides, including metadata and optimizer details', (t) => {
+	const root = workspace(t)
+	const dir = join(root, 'artifacts/build-info')
+	mkdirSync(dir, { recursive: true })
+	mkdirSync(join(root, 'contracts'))
+	writeFileSync(join(root, 'contracts/A.sol'), 'contract A {function f() external pure returns(uint){return 1;}}')
+	const settings = {
+		metadata: { bytecodeHash: 'none' },
+		optimizer: { enabled: true, runs: 500, details: { cse: false } },
+		viaIR: true,
+	}
+	writeFileSync(join(dir, 'original.json'), JSON.stringify({ solcVersion: '0.8.29', input: { settings } }))
+	const c = Compiler.fromHardhatRoot(root, { solcVersion: '0.8.30' })
+	const output = c.compileProject({ solcSettings: { optimizer: { runs: 12 } }, buildInfoEnabled: true })
+	assert.equal(output.artifact.solcVersion, '0.8.29')
+	const record = readdirSync(dir).find((s) => s.startsWith('tevm-'))
+	const input = JSON.parse(readFileSync(join(dir, record), 'utf8')).input
+	assert.deepEqual(input.settings.metadata, settings.metadata)
+	assert.deepEqual(input.settings.optimizer, { ...settings.optimizer, runs: 12 })
+	assert.equal(input.settings.viaIR, true)
+	assert.equal(c.compileContract('A', { solcVersion: '0.8.30' }).artifact.solcVersion, '0.8.30')
+	assert.equal(c.compileSource('contract B{}', { cacheEnabled: false }).artifact.solcVersion, '0.8.29')
+})
+
+test('contract discovery reads raw remappings and excludes unrelated type errors', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'src'))
+	writeFileSync(join(root, 'foundry.toml'), '[profile.default]\nremappings=["src/Bad.sol=src/Base.sol"]\n')
+	writeFileSync(join(root, 'src/Bad.sol'), 'contract Bad { uint x = "s"; }')
+	const c = Compiler.fromFoundryRoot(root)
+	assert.throws(() => c.compileContract('Missing'), /No contract found/)
+	writeFileSync(join(root, 'src/Base.sol'), 'contract Base{}')
+	writeFileSync(join(root, 'src/A.sol'), 'import "src/Bad.sol"; contract A is Base{}')
+	const out = c.compileContract('A', { solcSettings: { metadata: { bytecodeHash: 'none' } }, buildInfoEnabled: true })
+	assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.diagnostics))
+	const dir = c.getPaths().buildInfos
+	const data = JSON.parse(readFileSync(join(dir, readdirSync(dir)[0]), 'utf8'))
+	assert.deepEqual(Object.keys(data.input.sources).sort(), ['src/A.sol', 'src/Base.sol'])
+})
+
+test('AST edits retain the target, check input language, and clear parse-only settings on validation', () => {
+	const a = new Ast({ instrumentedContract: 'A', solcSettings: { stopAfter: 'parsing' } })
+	a.fromSource('contract A{} contract B{}').injectShadow('uint x;', { instrumentedContract: undefined }).validate()
+	const unit = a.sourceUnit()
+	assert.deepEqual(
+		unit.nodes.filter((v) => v.nodeType === 'ContractDefinition').map((v) => v.nodes.length),
+		[1, 0],
+	)
+	assert.throws(() => a.fromSource('contract C{}', { solcLanguage: 'yul' }), /only support solcLanguage/)
+	assert.throws(() => a.fromSource(unit, { instrumentedContract: 'Missing' }), /Missing/)
+	assert.deepEqual(a.sourceUnit(), unit)
+	assert.ok(a.compile().artifact.contracts.A.deployedBytecode)
+})
+
+test('canonical file content and extension determine the compiler and settings', (t) => {
+	const root = workspace(t)
+	const compiler = Compiler.fromRoot(root, { cacheEnabled: false, solcSettings: { optimizer: { enabled: true } } })
+	const path = join(root, 'Source.sol')
+	writeFileSync(path, JSON.stringify(new Ast().fromSource('contract A {}').sourceUnit()))
+	assert.equal(compiler.compileFiles([path]).artifact.contracts.A.name, 'A')
+	if (process.platform !== 'win32') {
+		const vy = join(root, 'Value.vy')
+		const link = join(root, 'alias')
+		writeFileSync(vy, '@external\ndef value() -> uint256:\n    return 42\n')
+		require('node:fs').symlinkSync(vy, link)
+		const out = compiler.compileFiles([link])
+		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.diagnostics))
+		assert.equal(out.artifact.sourcePath, vy)
+	}
+})
+
+test('unpublished synthetic roots stay virtual and include paths resolve to the loaded file', (t) => {
+	const root = workspace(t)
+	const empty = join(root, 'future')
+	const c = Compiler.fromRoot(empty)
+	assert.ok(c.compileSource('contract A{}', { noArtifacts: true }).artifact.contracts.A)
+	assert.equal(require('node:fs').existsSync(empty), false)
+	assert.ok(c.compileSource('contract A{}').artifact.contracts.A)
+	assert.equal(require('node:fs').existsSync(empty), true)
+	mkdirSync(join(root, 'src'))
+	mkdirSync(join(root, 'deps'))
+	writeFileSync(join(root, 'src/Main.sol'), 'import "Base.sol"; contract Main is Base{}')
+	const dep = join(root, 'deps/Base.sol')
+	writeFileSync(dep, 'contract Base{}')
+	const project = Compiler.fromFoundryRoot(root, { includePaths: ['deps'], allowPaths: ['shared'] })
+	assert.ok(project.getPaths().allowedPaths.includes(join(process.cwd(), 'shared')))
+	const key = dep.replaceAll('\\', '/')
+	const base = project.compileProject().artifacts[key]
+	assert.equal(base.sourcePath, key)
+	assert.equal(base.contracts.Base.toJson().sourcePath, key)
+})

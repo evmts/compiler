@@ -64,6 +64,15 @@ pub const Settings = struct {
         for (self.remappings) |v| try checkString(v);
     }
 
+    /// Use a scratch arena for this temporary standard JSON object.
+    pub fn standardObject(self: Settings, a: Allocator) !std.json.Value {
+        var buf: std.Io.Writer.Allocating = .init(a);
+        var j: Json = .{ .writer = &buf.writer };
+        try self.validate(a, .solidity);
+        try self.write(&j, .solidity);
+        return try std.json.parseFromSliceLeaky(std.json.Value, a, buf.written(), .{});
+    }
+
     fn write(self: Settings, j: *Json, language: Language) !void {
         if (self.json) |raw| return writeRaw(j, raw);
         try j.beginObject();

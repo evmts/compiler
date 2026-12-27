@@ -51,18 +51,19 @@ const Foundry = struct {
     profile: struct { default: Profile = .{} } = .{},
 };
 
-const BuildInfo = struct {
-    solcVersion: ?String = null,
-    input: struct {
-        settings: struct {
-            optimizer: ?Input.Settings.Optimizer = null,
-            evmVersion: ?String = null,
-            viaIR: ?bool = null,
-            remappings: []const String = &.{},
-        } = .{},
-    } = .{},
+const StandardSettings = struct {
+    optimizer: ?Input.Settings.Optimizer = null,
+    evmVersion: ?String = null,
+    viaIR: ?bool = null,
+    remappings: []const String = &.{},
 };
 
+const BuildInfo = struct {
+    solcVersion: ?String = null,
+    input: struct { settings: ?std.json.Value = null } = .{},
+};
+
+hardhat_settings: ?std.json.Value = null,
 arena: *std.heap.ArenaAllocator,
 layout: Layout,
 paths: Paths,
@@ -77,9 +78,13 @@ pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project
     errdefer arena.deinit();
     const a = arena.allocator();
     if (root.len == 0 or std.mem.findScalar(u8, root, 0) != null) return error.InvalidPath;
-    const absolute = try Dir.cwd().realPathFileAlloc(io, root, a);
-    const dir = try Dir.openDirAbsolute(io, absolute, .{});
-    defer dir.close(io);
+    const absolute = Dir.cwd().realPathFileAlloc(io, root, a) catch |err| switch (err) {
+        error.FileNotFound => if (layout == .synthetic and path.isAbsolute(root)) try a.dupe(u8, root) else return err,
+        else => return err,
+    };
+    // A synthetic workspace can remain virtual until publication.
+    const dir = if (layout == .foundry) try Dir.openDirAbsolute(io, absolute, .{}) else Dir.cwd();
+    defer if (layout == .foundry) dir.close(io);
     const profile: Profile = switch (layout) {
         .foundry => try loadFoundry(a, io, dir),
         .hardhat => .{ .src = "contracts", .out = "artifacts", .libs = &.{"node_modules"} },
@@ -89,6 +94,7 @@ pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project
     const build_infos = try resolve(a, artifacts, "build-info");
     var settings: Input.Settings = .{};
     var version: ?String = null;
+    var standard: ?std.json.Value = null;
     switch (layout) {
         .synthetic => {},
         .foundry => {
@@ -109,7 +115,8 @@ pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project
             settings.remappings = try foundryRemappings(a, io, dir, profile);
         },
         .hardhat => if (try latestBuildInfo(a, io, build_infos)) |info| {
-            const opts = info.input.settings;
+            standard = info.input.settings;
+            const opts = if (standard) |raw| try std.json.parseFromValueLeaky(StandardSettings, a, raw, .{ .ignore_unknown_fields = true }) else StandardSettings{};
             version = info.solcVersion;
             settings = .{
                 .optimizer = opts.optimizer,
@@ -133,7 +140,7 @@ pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project
         .allowed_paths = try resolveAll(a, absolute, profile.allow_paths, true),
         .virtual_sources = if (layout == .synthetic) try resolve(a, absolute, ".tevm/virtual-sources") else null,
     };
-    return .{ .arena = arena, .paths = paths, .layout = layout, .settings = settings, .solc_version = version };
+    return .{ .arena = arena, .paths = paths, .layout = layout, .settings = settings, .hardhat_settings = standard, .solc_version = version };
 }
 
 pub fn deinit(self: *Project) void {
@@ -338,6 +345,40 @@ pub fn effectiveSettings(self: Project, overrides: Input.Settings) Input.Setting
     return merged;
 }
 
+// Retain all Hardhat standard JSON fields (including optimizer details,
+// libraries and metadata). Typed overrides win. A raw JSON override is
+// already complete and is never merged with project settings.
+fn buildSettings(self: Project, a: Allocator, overrides: Input.Settings) !Input.Settings {
+    const typed = self.effectiveSettings(overrides);
+    const profile = self.hardhat_settings orelse return typed;
+    if (typed.json != null) return typed;
+    var values = try typed.standardObject(a);
+    var it = profile.object.iterator();
+    while (it.next()) |field| {
+        const key = field.key_ptr.*;
+        if (std.mem.eql(u8, key, "optimizer")) {
+            if (field.value_ptr.* == .object) {
+                if (field.value_ptr.object.get("details")) |details| try values.object.getPtr("optimizer").?.object.put(a, "details", details);
+            }
+            continue;
+        }
+        if (std.mem.eql(u8, key, "metadata")) {
+            if (typed.metadata_hash) |hash| {
+                var meta = try @import("ast/tree.zig").copy(a, field.value_ptr.*);
+                if (meta != .object) return error.InvalidSettings;
+                try meta.object.put(a, "bytecodeHash", .{ .string = @tagName(hash) });
+                try values.object.put(a, key, meta);
+                continue;
+            }
+        }
+        if (std.mem.eql(u8, key, "outputSelection")) {
+            if (typed.parse_only) continue;
+        } else if (values.object.contains(key)) continue;
+        try values.object.put(a, key, field.value_ptr.*);
+    }
+    return .{ .json = try std.json.Stringify.valueAlloc(a, values, .{}) };
+}
+
 /// Resolve explicit project version pins before executing compiler code.
 pub fn checkVersion(self: Project, allocator: Allocator, io: Io, options: Options) !void {
     const expected = self.solc_version orelse return;
@@ -361,14 +402,20 @@ pub fn checkVersion(self: Project, allocator: Allocator, io: Io, options: Option
 // The discovery compiler owns a separate cache, so it cannot evict a prior
 // successful build of the selected closure.
 fn selectFiles(a: Allocator, compiler: anytype, root: Dir, files: []const String, name: String, settings: Input.Settings) ![]const String {
-    if (files.len <= 1) return files;
+    if (files.len == 0) return error.ContractNotFound;
     const tree = @import("ast/tree.zig");
     var options = compiler.options;
     options.cache_dir = null;
     options.capture_input = false;
     var parser = @TypeOf(compiler.*).init(compiler.allocator, compiler.io, options);
     defer parser.deinit();
-    const parse: Input.Settings = .{ .parse_only = true, .remappings = settings.remappings };
+    const mappings = if (settings.json) |json| (try std.json.parseFromSliceLeaky(
+        struct { remappings: []const String = &.{} },
+        a,
+        json,
+        .{ .ignore_unknown_fields = true },
+    )).remappings else settings.remappings;
+    const parse: Input.Settings = .{ .parse_only = true, .remappings = mappings };
     var units = try parser.compileFiles(root, files, parse);
     defer units.deinit();
     if (units.hasCompilerErrors()) {
@@ -399,7 +446,7 @@ fn selectFiles(a: Allocator, compiler: anytype, root: Dir, files: []const String
         if (selected != null) return error.AmbiguousContract;
         selected = file;
     }
-    const entry = selected orelse return files;
+    const entry = selected orelse return error.ContractNotFound;
     var pending: std.ArrayList(String) = .empty;
     var needed: std.StringHashMapUnmanaged(void) = .empty;
     try pending.append(a, entry);
@@ -428,7 +475,7 @@ fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings,
     defer scratch.deinit();
     const files = try self.sourceFiles(scratch.allocator(), compiler.io, .solidity);
     try self.checkVersion(a, compiler.io, compiler.options);
-    const settings = self.effectiveSettings(overrides);
+    const settings = try self.buildSettings(scratch.allocator(), overrides);
     // Use one logical source name for both "./B.sol" and "src/B.sol"
     // inside src/A.sol. Never change process cwd to resolve project files.
     const root = try Dir.openDirAbsolute(compiler.io, self.paths.root, .{});

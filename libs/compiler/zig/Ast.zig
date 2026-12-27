@@ -40,6 +40,11 @@ pub fn sourceUnit(self: Ast) Value {
     return self.unit;
 }
 
+/// Reject a missing target before replacing an existing source unit.
+pub fn requireContract(self: Ast, name: ?String) !void {
+    _ = try tree.contract(self.unit, name);
+}
+
 pub fn toJson(self: Ast, a: Allocator) ![]u8 {
     return std.json.Stringify.valueAlloc(a, self.unit, .{});
 }

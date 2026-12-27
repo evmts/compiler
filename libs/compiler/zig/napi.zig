@@ -61,6 +61,7 @@ const Session = struct {
         root: ?String = null,
         svm: ?String = null,
         version: ?String = null,
+        override_version: bool = false,
         paths: tevm.Project.SearchPaths = .{},
         layout: tevm.Project.Layout = .synthetic,
         path: String = "",
@@ -97,7 +98,9 @@ const Session = struct {
         errdefer if (session.project) |*project| project.deinit();
         if (session.project) |*project| {
             try project.addSearchPaths(options.paths);
-            if (options.version) |v| {
+            if (project.solc_version != null and !options.override_version) {
+                session.init_options.version = project.solc_version;
+            } else if (options.version) |v| {
                 session.init_options.version = try tevm.Solc.releaseVersion(v);
                 if (project.solc_version != null) project.solc_version = session.init_options.version;
             } else session.init_options.version = project.solc_version orelse "0.8.30";
@@ -135,6 +138,7 @@ const Request = struct {
     sources: []const tevm.Source = &.{},
     files: []const String = &.{},
     settings: tevm.Settings = .{},
+    vyper_settings: tevm.Settings = .{},
     target: String = "",
     ast: ?String = null,
     @"inline": bool = false,
@@ -166,9 +170,10 @@ fn loadFiles(a: Allocator, io: std.Io, req: Request, language: *tevm.Language) !
         const bytes = try std.Io.Dir.cwd().readFileAlloc(io, canonical, a, .limited(remaining));
         remaining -= bytes.len;
         const trimmed = std.mem.trimStart(u8, bytes, " \r\n\t");
-        var lang = tevm.Language.fromPath(canonical) catch if (std.mem.startsWith(u8, trimmed, "{"))
+        var lang = if (std.mem.startsWith(u8, trimmed, "{"))
             tevm.Language.solidity_ast
-        else if (req.override) req.language else if (std.fs.path.extension(canonical).len == 0) tevm.Language.solidity else return error.UnknownLanguage;
+        else
+            tevm.Language.fromPath(canonical) catch if (req.override) req.language else if (std.fs.path.extension(canonical).len == 0) tevm.Language.solidity else return error.UnknownLanguage;
         if (lang == .solidity_ast) {
             if (!std.mem.startsWith(u8, trimmed, "{")) return error.InvalidAstSource;
         } else if (req.override) lang = req.language;
@@ -194,7 +199,7 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
             return "null";
         },
         .hex => return encode(a, try (try tevm.Bytecode.fromHex(a, req.target)).toHex(a)),
-        .defaults => return encode(a, .{ .version = s.init_options.version, .settings = (s.project orelse return error.MissingProject).settings }),
+        .defaults => return encode(a, .{ .version = s.init_options.version, .settings = (s.project orelse return error.MissingProject).settings, .standard = s.project.?.hardhat_settings }),
         .paths => return encode(a, (s.project orelse return error.MissingProject).paths),
         .compile, .files, .project, .contract => {
             const project = s.project;
@@ -217,7 +222,7 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
             if (req.op == .files) sources = try loadFiles(a, compiler.io, req, &language);
             var out = switch (req.op) {
                 .compile => (try compiler.compileWithMemo(language, sources, req.settings, if (use_virtual or req.build_info) null else req.token)) orelse return "null",
-                .files => try compiler.compileSources(language, sources, req.settings),
+                .files => try compiler.compileSources(language, sources, if (language == .vyper) req.vyper_settings else req.settings),
                 .project => try (s.project orelse return error.MissingProject).compileProject(compiler, req.settings),
                 .contract => try (s.project orelse return error.MissingProject).compileContract(compiler, req.target, req.settings),
                 else => unreachable,
@@ -242,7 +247,7 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
                 .project = use_virtual or req.op == .project or req.op == .contract,
                 .virtual = virtual,
                 .virtualKey = if (use_virtual) sources[0].path else null,
-                .projectRoot = if (req.op == .project or req.op == .contract) project.?.paths.root else null,
+                .projectPaths = if (req.op == .project or req.op == .contract) project.?.paths else null,
                 .language = @tagName(language),
                 .cacheHit = out.cache_hit,
                 .selected = if (req.op == .contract and out.contracts.len == 1) out.contracts[0].source_path else null,
@@ -286,7 +291,7 @@ fn editAst(compiler: *AstCompiler, a: Allocator, req: Request) !String {
         return error.MissingAst;
     defer ast.deinit();
     switch (req.op) {
-        .parse => {},
+        .parse => if (req.ast != null) try ast.requireContract(req.name),
         .shadow => {
             const opts: tevm.Ast.Shadow = .{ .contract = req.name, .strategy = req.strategy };
             if (req.fragment_ast) {

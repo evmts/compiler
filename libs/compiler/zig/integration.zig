@@ -249,19 +249,21 @@ test "Hardhat reads build-info without executing config, compiles imports and ob
     try tmp.dir.createDirPath(t.io, "contracts");
     try tmp.dir.createDirPath(t.io, "artifacts/build-info");
     try tmp.dir.writeFile(t.io, .{ .sub_path = "artifacts/build-info/artifact.json", .data =
-        \\{"solcVersion":"0.8.30","input":{"settings":{"optimizer":{"enabled":true,"runs":600},"evmVersion":"cancun"}}}
+        \\{"solcVersion":"0.8.30","input":{"settings":{"optimizer":{"enabled":true,"runs":600,"details":{"cse":false}},"evmVersion":"cancun","metadata":{"bytecodeHash":"none"}}}}
     });
     try tmp.dir.writeFile(t.io, .{ .sub_path = "contracts/Base.sol", .data = contract });
     try tmp.dir.writeFile(t.io, .{ .sub_path = "contracts/B.sol", .data = "import './Base.sol'; contract B is Counter {}" });
     var project = try tevm.Project.open(t.allocator, t.io, root, .hardhat);
     defer project.deinit();
     try t.expectEqual(600, project.settings.optimizer.?.runs);
-    var compiler = Compiler.init(t.allocator, t.io, .{});
+    var compiler = Compiler.init(t.allocator, t.io, .{ .capture_input = true });
     defer compiler.deinit();
     var first = try project.compileProject(&compiler, .{});
     defer first.deinit();
     try expectSuccess(first);
     try t.expectEqual(2, first.contracts.len);
+    try t.expect(std.mem.find(u8, first.input.?, "\"bytecodeHash\":\"none\"") != null);
+    try t.expect(std.mem.find(u8, first.input.?, "\"cse\":false") != null);
     var b = try project.compileContract(&compiler, "B", .{});
     defer b.deinit();
     try t.expect(b.cache_hit);

@@ -121,6 +121,7 @@ function settings(opts, language, requireAst = false) {
 		}
 	}
 	if (requireAst) {
+		delete extra.stopAfter
 		const selection = extra.outputSelection
 		const files = selection['*'] ?? {}
 		extra.outputSelection = { ...selection, '*': { ...files, '': [...new Set([...(files[''] ?? []), 'ast'])] } }
@@ -129,7 +130,7 @@ function settings(opts, language, requireAst = false) {
 }
 
 let contractLogging
-function open(opts, project) {
+function open(opts, project, overrideVersion = false) {
 	checkOptions(opts)
 	const version = opts.solcVersion?.trim().replace(/^v/, '')
 	const preflight = version ?? '0.8.30'
@@ -138,7 +139,7 @@ function open(opts, project) {
 			throw new Error(`Solc ${release} is not installed. Call installSolcVersion first.`)
 		}
 	}
-	if (version != null || !project || project.layout === 'synthetic') check(preflight)
+	if (!project || project.layout === 'synthetic') check(preflight)
 	const solc = join(svm(), preflight, `solc-${preflight}${process.platform === 'win32' ? '.exe' : ''}`)
 	const session = create(
 		JSON.stringify({
@@ -146,6 +147,7 @@ function open(opts, project) {
 			solc,
 			svm: svm(),
 			version,
+			override_version: overrideVersion,
 			vyper: opts.vyperSettings?.path,
 			...project,
 			cache: opts.cacheEnabled,
@@ -157,7 +159,7 @@ function open(opts, project) {
 			},
 		}),
 	)
-	if (version == null && project && project.layout !== 'synthetic') check(call(session, { op: 'defaults' }).version)
+	if (project && project.layout !== 'synthetic') check(call(session, { op: 'defaults' }).version)
 	return session
 }
 
@@ -179,8 +181,16 @@ class Compiler {
 	}
 	constructor(opts = {}, root = process.cwd(), layout = 'synthetic') {
 		this.#options = clone(opts)
-		this.#project = { root: require('node:fs').realpathSync(root), layout }
-		this.#session = open(opts, this.#project)
+		if (opts.allowPaths) this.#options.allowPaths = opts.allowPaths.map((p) => resolve(p))
+		let absolute
+		try {
+			absolute = require('node:fs').realpathSync(root)
+		} catch (error) {
+			if (error.code !== 'ENOENT' || layout !== 'synthetic') throw error
+			absolute = resolve(root)
+		}
+		this.#project = { root: absolute, layout }
+		this.#session = open(this.#options, this.#project)
 		contractLogging = opts.loggingLevel
 	}
 	static fromFoundryRoot(root, opts) {
@@ -211,36 +221,35 @@ class Compiler {
 		const projectBuild = req.op === 'project' || req.op === 'contract'
 		if (projectBuild && options.language && options.language !== 'solidity')
 			throw new Error('Project builds support Solidity only. Use compileFiles for other languages.')
-		const session = [
-			'solcVersion',
-			'cacheEnabled',
-			'vyperSettings',
-			'includePaths',
-			'allowPaths',
-			'libraryPaths',
-			'ignoredPaths',
-		].some((key) => opts[key] != null && opts[key] !== base[key])
-			? open(options, this.#project)
-			: this.#session
+		if (opts.allowPaths) options.allowPaths = opts.allowPaths.map((p) => resolve(p))
+		const session =
+			opts.solcVersion != null ||
+			['cacheEnabled', 'vyperSettings', 'includePaths', 'allowPaths', 'libraryPaths', 'ignoredPaths'].some(
+				(key) => opts[key] != null && opts[key] !== base[key],
+			)
+				? open(options, this.#project, opts.solcVersion != null)
+				: this.#session
 		if (this.#project.layout !== 'synthetic') {
-			const { settings: profile } = call(session, { op: 'defaults' })
+			const { settings: profile, standard } = call(session, { op: 'defaults' })
+			const { viaIR, ...rest } = standard ?? {}
 			const defaults = present({
-				optimizer: profile.optimizer,
+				...rest,
+				optimizer: rest.optimizer ?? profile.optimizer,
 				evmVersion: profile.evm_version,
-				viaIr: profile.via_ir,
+				viaIr: viaIR ?? profile.via_ir,
 				remappings: profile.remappings?.length ? profile.remappings : undefined,
 			})
 			options.solcSettings = mergeSettings(mergeSettings(base.solcSettings, defaults), opts.solcSettings)
 		}
 		if (opts.remappings !== undefined && opts.solcSettings?.remappings === undefined)
 			options.solcSettings = { ...options.solcSettings, remappings: opts.remappings }
-		const inferred = req.op === 'files' && /\.vyi?$/i.test(req.files[0]) ? 'vyper' : 'solidity'
-		const language = req.language ?? (req.op === 'files' ? inferred : options.language) ?? 'solidity'
+		const language = req.language ?? (req.op === 'files' ? 'solidity' : options.language) ?? 'solidity'
 		const canReuse = session === this.#session && req.op === 'compile'
 		const memo = canReuse ? this.#memo : undefined
 		const response = call(session, {
 			...req,
 			settings: settings(options, language),
+			vyper_settings: req.op === 'files' ? settings(options, 'vyper') : undefined,
 			no_artifacts: options.noArtifacts,
 			build_info: options.buildInfoEnabled,
 			token: memo?.token,
@@ -309,20 +318,25 @@ class Compiler {
 	}
 }
 
+function checkAstLanguage(opts) {
+	if (opts.solcLanguage && opts.solcLanguage.toLowerCase() !== 'solidity')
+		throw new Error('Ast helpers only support solcLanguage "Solidity".')
+}
+
 class Ast {
 	#compiled
 	#options
 	#session
 	#unit
 	constructor(opts = {}) {
-		if (opts.solcLanguage && opts.solcLanguage.toLowerCase() !== 'solidity')
-			throw new Error('Ast helpers only support solcLanguage "Solidity".')
+		checkAstLanguage(opts)
 		this.#options = clone(opts)
 		this.#session = open(opts)
 	}
 	#edit(op, request, opts) {
 		if (op !== 'parse' && !this.#unit) throw new Error('Ast has no target AST. Call from_source first.')
-		const options = { ...this.#options, ...opts }
+		const options = { ...this.#options, ...present(opts ?? {}) }
+		checkAstLanguage(options)
 		const session = opts?.solcVersion ? open(options) : this.#session
 		const unit = call(session, {
 			op,
@@ -575,6 +589,23 @@ function diagnostic({ type, errorCode, ...rest }) {
 	return present({ ...rest, errorType: type, errorCode: errorCode == null ? undefined : Number(errorCode) })
 }
 
+function projectSource(paths, name, slashPaths) {
+	// Import callbacks return logical source names even for files loaded
+	// from an include directory. Follow the same base and include order.
+	let file = resolve(paths.root, name)
+	const { existsSync } = require('node:fs')
+	if (!existsSync(file)) {
+		for (const dir of [...paths.include_paths, ...paths.libraries]) {
+			const candidate = resolve(dir, name)
+			if (existsSync(candidate)) {
+				file = candidate
+				break
+			}
+		}
+	}
+	return slashPaths !== false && process.platform === 'win32' ? file.replaceAll('\\', '/') : file
+}
+
 class CompileOutput {
 	#raw
 	#artifacts
@@ -610,8 +641,8 @@ class CompileOutput {
 			const mapped =
 				virtual && path === response.virtualKey
 					? virtual
-					: response.projectRoot
-						? resolve(response.projectRoot, path)
+					: response.projectPaths
+						? projectSource(response.projectPaths, path, opts.slashPaths)
 						: undefined
 			const sourcePath = mapped ?? path
 			const ast = vyper ? undefined : file.ast
