@@ -348,7 +348,29 @@ fn encode(a: Allocator, value: anytype) ![]u8 {
     return std.json.Stringify.valueAlloc(a, value, .{ .emit_null_optional_fields = false });
 }
 
+// A compiler cache hit says nothing about the requested files. Compare
+// the contents with bounded scratch space before replacing an artifact.
+fn matches(io: Io, output_path: String, bytes: String) !bool {
+    const file = Dir.cwd().openFile(io, output_path, .{}) catch |err| switch (err) {
+        error.FileNotFound => return false,
+        else => return err,
+    };
+    defer file.close(io);
+    var buf: [8192]u8 = undefined;
+    var remaining = bytes;
+    while (file.readStreaming(io, &.{&buf})) |n| {
+        if (n == 0) break;
+        if (!std.mem.startsWith(u8, remaining, buf[0..n])) return false;
+        remaining = remaining[n..];
+    } else |err| switch (err) {
+        error.EndOfStream => {},
+        else => return err,
+    }
+    return remaining.len == 0;
+}
+
 fn publish(io: Io, output_path: String, bytes: String) !void {
+    if (try matches(io, output_path, bytes)) return;
     var tmp = try Dir.cwd().createFileAtomic(io, output_path, .{ .make_path = true, .replace = true });
     defer tmp.deinit(io);
     try tmp.file.writeStreamingAll(io, bytes);
@@ -397,4 +419,35 @@ pub fn writeArtifacts(project: Project, a: Allocator, io: Io, out: Output) !void
         defer a.free(data);
         try publish(io, output_path, data);
     }
+}
+
+/// Relative name used for a single inline Solidity source in a synthetic workspace.
+pub fn virtualSourcePath(a: Allocator, content: String) ![]u8 {
+    return std.fmt.allocPrint(a, ".tevm/virtual-sources/virtual-{x:0>16}.sol", .{std.hash.XxHash3.hash(0, content)});
+}
+
+/// Restore source and artifact independently of memory or disk cache hits.
+pub fn writeVirtualArtifacts(project: Project, a: Allocator, io: Io, content: String, out: Output) !void {
+    if (project.layout != .synthetic) return error.InvalidProject;
+    if (out.hasCompilerErrors()) return error.CompilationFailed;
+    const relative = try virtualSourcePath(a, content);
+    defer a.free(relative);
+    const source = try path.join(a, &.{ project.paths.root, relative });
+    defer a.free(source);
+    const name = try std.fmt.allocPrint(a, "{s}.json", .{path.basename(relative)});
+    defer a.free(name);
+    const output_path = try path.join(a, &.{ project.paths.artifacts, "tevm-zig", name });
+    defer a.free(output_path);
+    const data = try encode(a, out.raw);
+    defer a.free(data);
+    try publish(io, source, content);
+    try publish(io, output_path, data);
+
+    // Never overwrite an existing Foundry cache file.
+    const dir = Dir.cwd();
+    if (dir.access(io, project.paths.cache, .{})) |_| return else |err| if (err != error.FileNotFound) return err;
+    var tmp = try dir.createFileAtomic(io, project.paths.cache, .{ .make_path = true, .replace = false });
+    defer tmp.deinit(io);
+    try tmp.file.writeStreamingAll(io, "{\"format\":\"tevm-zig-1\",\"artifacts\":\".tevm/out/tevm-zig\"}");
+    tmp.link(io) catch |err| if (err != error.PathAlreadyExists) return err;
 }

@@ -63,6 +63,8 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
   a stable executable during the lifetime of each instance. Each hit owns
   an independent parsed result. Build info optionally copies input bytes to
   the result arena. Generated artifact names contain only fixed text and hex.
+  Each publish compares file contents with an 8 KiB stack buffer and replaces
+  stale files atomically. Artifact directories must contain ordinary files.
 
 - Immutable contract updates copy a fixed 20-byte address, borrow replacement
   bytecode, and retain the original result lifetime. Snapshot JSON is owned.
@@ -107,13 +109,13 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
 - `libs/compiler/zig/Input.zig` fafec073a9d08eb838533099f38980419434126b58382013330f9f6c9816d0e0
 - `libs/compiler/zig/Output.zig` a0ea90248079ec34258f406946856bc99c4c93023118bcbb854bc54bba7a9f90
 - `libs/compiler/zig/Process.zig` 95d0a1abd778be8511d5e8f4240f58531470826821c493981fcf9d2d11f64d0a
-- `libs/compiler/zig/Project.zig` 03584bcfff2f6c962743e896ecb15dedf38446e413736f84f97c1aa706bcce30
+- `libs/compiler/zig/Project.zig` bf91535a4c7d99eabf313da8cef5e5007fce32a518ab24bc5c08d58c337fefa3
 - `libs/compiler/zig/Solc.zig` d353516d9677f6bbca3344e872cb0f99bcee5a1ef623c99878e7b594b9e32ec5
 - `libs/compiler/zig/ast/edges.zig` de750ea7e1fe19ec9e9b69e7ac116e192317dda9e40dc9e8cc9bbff85114bc43
 - `libs/compiler/zig/ast/stitch.zig` 1fd3677e225291469bce5eac98395eb61303a84b11778818e710c21e50241e10
 - `libs/compiler/zig/ast/tree.zig` c10fc8c1d8ecdb1edb4323fc1b1219d2e4b2464e26443b17962102ff46def28d
 - `libs/compiler/zig/example.zig` bc9c5da9eccc0e056023c699a7c16a49920d28718804dc4f97cb6d0c343c9eb6
-- `libs/compiler/zig/integration.zig` 32a8bd50667a5a06665767cfd58e79f92e123292c6d41880dbc44baeddf1b2fd
-- `libs/compiler/zig/napi.zig` 371b41ad43eee979622f3d7f7ce507f586a26053f5ade63c6cc440d7a0f89fc2
+- `libs/compiler/zig/integration.zig` 20a518c72b0944721eea5b822e1534855c6dcd0efca29abb9d07511f0ef418ef
+- `libs/compiler/zig/napi.zig` 7df87b1abac49b295e2376deb4d164a5be5eb61e9c1aee062af552e74ef23999
 - `libs/compiler/zig/probe.zig` c627bd9c0589123ea32753fcfb55b55e37b97b168174671ee6450d26c5ed12e9
 - `libs/compiler/zig/root.zig` 72a111095df76766d701cfc08a5237db92c2f223d2cf6cabe1c3b3f92b4462d7

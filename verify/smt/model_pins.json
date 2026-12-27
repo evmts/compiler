@@ -29,5 +29,9 @@
   "generation": {
     "source": "fb0a41ee33fe33376094fd6a36520f8029f629d1149ad1423b64c071f9e20a83",
     "proof": "c87eddfa21d5ac8a014a8c094202b2414c1f720e58a97c30beb75c4c1aca1a3b"
+  },
+  "publication": {
+    "source": "bf91535a4c7d99eabf313da8cef5e5007fce32a518ab24bc5c08d58c337fefa3",
+    "proof": "e061fe990c1b44480a30ecfa71bbcb5c63f583bd2b80e0d271e7b33138dbc938"
   }
 }

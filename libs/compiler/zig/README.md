@@ -126,7 +126,9 @@ bash scripts/verify.sh
 
 The last command needs Z3, Python 3 and Lean 4.35.0 via elan. Lean models
 cache validity for fixed deterministic backends, exact key equality and
-admission bounds. Z3 checks 64-bit capacity arithmetic and ASCII nibble
+admission bounds. It also proves exact file comparison for arbitrary read
+boundaries. Z3 checks selected artifact restoration after a cache hit,
+preservation of unrelated files, 64-bit capacity arithmetic and ASCII nibble
 conversion. These models cover selected properties. File digests detect
 changes that require review. Neither establishes equivalence of the entire
 program to its model.
@@ -221,7 +223,9 @@ To publish a successful output, call
 the compiler options to also use
 `project.writeBuildInfo(allocator, io, "0.8.30", output)`. Pass the actual
 compiler version. Both operations publish files atomically in the project's
-artifact and build-info directories.
+artifact and build-info directories. You can call them on cache hits.
+Identical files retain their timestamps. Use `Project.virtualSourcePath` and
+`writeVirtualArtifacts` for inline Solidity in synthetic workspaces.
 
 Per-call settings take precedence over project defaults. An explicit
 project version must match the executable. If a source import is missing

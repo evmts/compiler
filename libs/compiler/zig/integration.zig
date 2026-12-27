@@ -371,3 +371,24 @@ test "validated output, typed contract and native build records have independent
     defer t.allocator.free(after);
     try t.expectEqualStrings(before, after);
 }
+
+test "republishing a synthetic artifact repairs a same-length change" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var path: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = path[0..try tmp.dir.realPath(t.io, &path)];
+    var project = try tevm.Project.open(t.allocator, t.io, root, .synthetic);
+    defer project.deinit();
+    const name = try tevm.Project.virtualSourcePath(t.allocator, contract);
+    defer t.allocator.free(name);
+    var compiler = Compiler.init(t.allocator, t.io, .{});
+    defer compiler.deinit();
+    var out = try compiler.compileSources(.solidity, &.{.{ .path = name, .content = contract }}, .{});
+    defer out.deinit();
+    try project.writeVirtualArtifacts(t.allocator, t.io, contract, out);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = name, .data = &@as([contract.len]u8, @splat('x')) });
+    try project.writeVirtualArtifacts(t.allocator, t.io, contract, out);
+    const restored = try tmp.dir.readFileAlloc(t.io, name, t.allocator, .limited(contract.len + 1));
+    defer t.allocator.free(restored);
+    try t.expectEqualStrings(contract, restored);
+}

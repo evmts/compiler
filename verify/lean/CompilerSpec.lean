@@ -172,3 +172,35 @@ theorem stale_never_revives (limit token current : Nat) (later : token < current
   omega
 
 end Generation
+
+namespace Publication
+
+/-- Model a complete read as a sequence of chunks. Each read checks the
+    next prefix and advances by exactly the number of bytes returned. -/
+def matchesFile : List (List UInt8) → List UInt8 → Prop
+  | [], bytes => bytes = []
+  | chunk :: rest, bytes =>
+    bytes.take chunk.length = chunk ∧ matchesFile rest (bytes.drop chunk.length)
+
+theorem streaming_exact (chunks : List (List UInt8)) (bytes : List UInt8) :
+    matchesFile chunks bytes ↔ bytes = chunks.flatten := by
+  induction chunks generalizing bytes with
+  | nil => simp [matchesFile]
+  | cons chunk rest ih =>
+    rw [matchesFile, ih, List.flatten_cons]
+    constructor
+    · rintro ⟨prefixEq, suffixEq⟩
+      calc
+        bytes = bytes.take chunk.length ++ bytes.drop chunk.length :=
+          (List.take_append_drop chunk.length bytes).symm
+        _ = chunk ++ rest.flatten := by rw [prefixEq, suffixEq]
+    · intro h
+      subst bytes
+      simp
+
+theorem independent_of_chunking (left right : List (List UInt8)) (bytes : List UInt8)
+    (same : left.flatten = right.flatten) :
+    matchesFile left bytes ↔ matchesFile right bytes := by
+  rw [streaming_exact, streaming_exact, same]
+
+end Publication

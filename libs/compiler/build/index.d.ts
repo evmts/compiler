@@ -268,8 +268,8 @@ export interface CompileOutputJson {
 /** Compiler configuration merged on top of the defaults for each call. */
 export interface CompilerConfigOptions {
   /**
-   * Semantic version of `solc` to run (e.g. `"0.8.30"`). Defaults to the bundled `0.8.30`
-   * release when omitted.
+   * Semantic version of `solc` to run (e.g. `"0.8.30"`). Defaults to the project version
+   * or `0.8.30`. Install that release locally before constructing the compiler.
    */
   solcVersion?: string | undefined
   /**
@@ -278,15 +278,16 @@ export interface CompilerConfigOptions {
    */
   language?: CompilerLanguage | undefined
   /**
-   * Partial `solc` settings merged on top of Foundry's defaults. Useful for tweaking optimiser
+   * Partial `solc` settings for the project or a single call. Useful for tweaking optimiser
    * runs, metadata output, or per-path remappings without changing project configuration.
    */
   solcSettings?: CompilerSettings | undefined
   /** Nested Vyper-specific configuration. Falls back to environment defaults when omitted. */
   vyperSettings?: VyperCompilerConfig | undefined
   /**
-   * Enables the synthetic workspace cache used for inline sources. When `true` (default) we cache
-   * sources under `.tevm/virtual-sources` inside the project root; `false` keeps everything in-memory for ephemeral runs.
+   * Enable caching for self-contained Solidity and Yul jobs (default true).
+   * Synthetic inline Solidity sources use `.tevm/virtual-sources` when enabled.
+   * Use `noArtifacts` to prevent all writes, including project artifacts.
    */
   cacheEnabled?: boolean | undefined
   /**
@@ -370,8 +371,8 @@ export interface CompilerError {
 }
 
 /**
- * JavaScript-facing wrapper around `solc` compiler settings. Everything is optional—unset values
- * inherit Foundry's defaults for the resolved compiler version before being sanitised.
+ * Optional standard JSON settings for solc. Project builds inherit the resolved
+ * optimizer, EVM version, via-IR flag and remappings unless overridden per call.
  */
 export interface CompilerSettings {
   /**

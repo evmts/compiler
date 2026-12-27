@@ -72,7 +72,7 @@
     
     The package keeps its name and five JavaScript classes. The compiler bridge uses Zig and stable Node-API calls. Use a trusted project directory and compiler installation. The default in-memory cache holds one complete successful request per instance. Reopened projects also reuse checksummed responses under `.tevm/cache/zig-v1`. The key includes a digest of the selected solc binary and the complete standard JSON input. Use a trusted workspace, since a writer with directory access can replace the cache. Existing Foundry caches are left alone.
     
-    Inline Solidity in synthetic projects writes the source and a standard JSON artifact under `.tevm`. Project and single-contract builds publish per-contract JSON in the project's `artifacts/tevm-zig` subdirectory. Set `buildInfoEnabled` to include the input, output, version and build ID in a separate build record. Set `noArtifacts` to suppress all disk writes. The native cache and artifact formats are specific to this package.
+    Inline Solidity in synthetic projects writes the source and a standard JSON artifact under `.tevm`. Project and single-contract builds publish per-contract JSON in the project's `artifacts/tevm-zig` subdirectory. Cache hits restore missing or changed artifacts and preserve identical files. Set `buildInfoEnabled` to include the input, output, version and build ID in a separate build record. Set `noArtifacts` to suppress all disk writes. The native cache and artifact formats are specific to this package.
     
     Foundry projects use the default TOML profile. Hardhat projects read the newest build-info JSON and do not execute JavaScript configuration. Project builds use one installed compiler version. Supply all files for a hermetic source map. Use `compileProject` to resolve filesystem dependencies, which bypass the memory cache. See the [native API guide](https://github.com/evmts/compiler/blob/main/libs/compiler/zig/README.md) for limits and verification.
     
@@ -566,8 +566,8 @@
     /** Compiler configuration merged on top of the defaults for each call. */
     export interface CompilerConfigOptions {
       /**
-       * Semantic version of `solc` to run (e.g. `"0.8.30"`). Defaults to the bundled `0.8.30`
-       * release when omitted.
+       * Semantic version of `solc` to run (e.g. `"0.8.30"`). Defaults to the project version
+       * or `0.8.30`. Install that release locally before constructing the compiler.
        */
       solcVersion?: string | undefined
       /**
@@ -576,15 +576,16 @@
        */
       language?: CompilerLanguage | undefined
       /**
-       * Partial `solc` settings merged on top of Foundry's defaults. Useful for tweaking optimiser
+       * Partial `solc` settings for the project or a single call. Useful for tweaking optimiser
        * runs, metadata output, or per-path remappings without changing project configuration.
        */
       solcSettings?: CompilerSettings | undefined
       /** Nested Vyper-specific configuration. Falls back to environment defaults when omitted. */
       vyperSettings?: VyperCompilerConfig | undefined
       /**
-       * Enables the synthetic workspace cache used for inline sources. When `true` (default) we cache
-       * sources under `.tevm/virtual-sources` inside the project root; `false` keeps everything in-memory for ephemeral runs.
+       * Enable caching for self-contained Solidity and Yul jobs (default true).
+       * Synthetic inline Solidity sources use `.tevm/virtual-sources` when enabled.
+       * Use `noArtifacts` to prevent all writes, including project artifacts.
        */
       cacheEnabled?: boolean | undefined
       /**
@@ -668,8 +669,8 @@
     }
     
     /**
-     * JavaScript-facing wrapper around `solc` compiler settings. Everything is optional—unset values
-     * inherit Foundry's defaults for the resolved compiler version before being sanitised.
+     * Optional standard JSON settings for solc. Project builds inherit the resolved
+     * optimizer, EVM version, via-IR flag and remappings unless overridden per call.
      */
     export interface CompilerSettings {
       /**

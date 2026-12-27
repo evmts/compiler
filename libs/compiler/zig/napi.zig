@@ -178,23 +178,6 @@ fn loadFiles(a: Allocator, io: std.Io, req: Request, language: *tevm.Language) !
     return sources;
 }
 
-fn publish(io: std.Io, path: String, bytes: String, replace: bool) !void {
-    var tmp = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .make_path = true, .replace = replace });
-    defer tmp.deinit(io);
-    try tmp.file.writeStreamingAll(io, bytes);
-    if (replace) return tmp.replace(io);
-    tmp.link(io) catch |err| if (err != error.PathAlreadyExists) return err;
-}
-
-// Use an isolated artifact namespace. Never overwrite a Foundry cache file.
-fn persist(a: Allocator, io: std.Io, project: tevm.Project, source: String, content: String, raw: std.json.Value) !void {
-    const name = try std.fmt.allocPrint(a, "{s}.json", .{std.fs.path.basename(source)});
-    const path = try std.fs.path.join(a, &.{ project.paths.artifacts, "tevm-zig", name });
-    try publish(io, source, content, true);
-    try publish(io, path, try encode(a, raw), true);
-    try publish(io, project.paths.cache, "{\"format\":\"tevm-zig-1\",\"artifacts\":\".tevm/out/tevm-zig\"}", false);
-}
-
 fn dispatch(s: *Session, a: Allocator, req: Request) !String {
     const compiler = &s.compiler;
     if (!s.init_options.cache) compiler.clearCache();
@@ -222,7 +205,7 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
                 language == .solidity and sources.len == 1 and project != null and project.?.layout == .synthetic;
             if (use_virtual) {
                 const content = sources[0].content;
-                const path = try std.fmt.allocPrint(a, ".tevm/virtual-sources/virtual-{x:0>16}.sol", .{std.hash.XxHash3.hash(0, content)});
+                const path = try tevm.Project.virtualSourcePath(a, content);
                 virtual = try std.fs.path.join(a, &.{ project.?.paths.root, path });
                 sources = &.{.{ .path = path, .content = content }};
             }
@@ -238,16 +221,13 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
             if (!req.no_artifacts and !out.hasCompilerErrors()) {
                 if (project) |workspace| {
                     if (req.op == .project or req.op == .contract) {
-                        if (!out.cache_hit) try workspace.writeArtifacts(gpa, compiler.io, out);
+                        try workspace.writeArtifacts(gpa, compiler.io, out);
+                    } else if (use_virtual) {
+                        try workspace.writeVirtualArtifacts(gpa, compiler.io, sources[0].content, out);
                     }
                     if (req.build_info and language != .vyper) {
                         try workspace.writeBuildInfo(gpa, compiler.io, s.init_options.version.?, out);
                     }
-                }
-            }
-            if (virtual) |file| {
-                if (!req.no_artifacts and !out.hasCompilerErrors() and !out.cache_hit) {
-                    try persist(a, compiler.io, project.?, file, sources[0].content, out.raw);
                 }
             }
             return encode(a, .{

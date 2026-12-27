@@ -136,3 +136,41 @@ test('Vyper diagnostics preserve the source location and backend category', () =
 	assert.equal(error.vyperSourceLocation.file, '__VIRTUAL__.vy')
 	assert.equal(out.artifactsJson.errors[0].sourceLocation.file, '__VIRTUAL__.vy')
 })
+
+test('cached builds restore the requested artifacts without rewriting identical files', (t) => {
+	const root = workspace(t)
+	writeFileSync(join(root, 'A.sol'), 'contract A {} contract B {}')
+	const compiler = Compiler.fromRoot(root)
+	const dir = join(compiler.getPaths().artifacts, 'tevm-zig')
+	const entries = () => readdirSync(dir).map((name) => join(dir, name))
+	compiler.compileContract('A')
+	const [first] = entries()
+	assert.equal(entries().length, 1)
+	const data = readFileSync(first, 'utf8')
+	const { statSync } = require('node:fs')
+	const ino = statSync(first).ino
+	assert.deepEqual(compiler.compileProject().artifactsJson.contracts, {})
+	assert.equal(entries().length, 2)
+	assert.equal(statSync(first).ino, ino)
+	writeFileSync(first, 'corrupt')
+	Compiler.fromRoot(root).compileContract('A')
+	assert.equal(readFileSync(first, 'utf8'), data)
+	rmSync(dir, { recursive: true })
+	compiler.compileProject({ noArtifacts: true })
+	assert.throws(entries, { code: 'ENOENT' })
+	compiler.compileProject()
+	assert.equal(entries().length, 2)
+})
+
+test('an in-memory virtual source can subsequently be published and restored', (t) => {
+	const root = workspace(t)
+	const compiler = Compiler.fromRoot(root)
+	const src = 'contract A {}'
+	const file = compiler.compileSource(src, { noArtifacts: true }).artifact.sourcePath
+	assert.deepEqual(readdirSync(root), [])
+	compiler.compileSource(src)
+	assert.equal(readFileSync(file, 'utf8'), src)
+	rmSync(file)
+	compiler.compileSource(src)
+	assert.equal(readFileSync(file, 'utf8'), src)
+})
