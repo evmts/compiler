@@ -31,7 +31,7 @@ const Cache = struct {
 };
 
 /// A single-owner compilation context. Options and executable identity must
-/// remain stable until deinit. Results may outlive the compiler and each other.
+/// remain stable until clearCache or deinit. Results may outlive the compiler and each other.
 pub fn Compiler(comptime config: Config) type {
     return struct {
         const Self = @This();
@@ -47,6 +47,11 @@ pub fn Compiler(comptime config: Config) type {
         }
 
         pub fn clearCache(self: *Self) void {
+            self.binary_digest = null;
+            self.evict();
+        }
+
+        fn evict(self: *Self) void {
             if (config.cache_bytes == 0) return;
             if (self.cache) |cache| cache.deinit(self.allocator);
             self.cache = null;
@@ -142,7 +147,7 @@ pub fn Compiler(comptime config: Config) type {
                         try entry.save(self.io, response);
                     } else out.cache_hit = true;
                 }
-                self.clearCache();
+                self.evict();
                 self.cache = .{ .request = request, .response = response };
                 self.generation +|= 1;
                 if (self.generation < std.math.maxInt(u32)) out.memo_token = self.generation;
@@ -320,4 +325,14 @@ test "fuzz memo after clear, stale caller handles, malformed results and overflo
             }
         }
     }.run, .{ .corpus = &.{ "\x03\x03\x02\x03", "\x08\x09\x08\x00\x08", "\x04\x24\x14\x04" } });
+}
+
+test "public cache invalidation also forgets the selected executable" {
+    var c = Compiler(.{}).init(std.testing.allocator, std.testing.io, .{});
+    defer c.deinit();
+    c.binary_digest = @splat(0x12);
+    c.evict();
+    try std.testing.expect(c.binary_digest != null);
+    c.clearCache();
+    try std.testing.expect(c.binary_digest == null);
 }

@@ -73,7 +73,16 @@ pub fn apply(a: Allocator, ids: *tree.Ids, target: Value, selector: String, pars
     const before = (try tree.list(try body(before_fn), "statements")).items;
     const after = (try tree.list(try body(after_fn), "statements")).items;
     if (before.len == 0 and after.len == 0) return error.EmptyHooks;
-    var edit: Edit = .{ .a = a, .ids = ids, .after = after };
+    // Repeated exit hooks can declare locals. Give each such copy a
+    // lexical scope, while entry declarations stay visible to exit hooks.
+    var scoped: [1]Value = undefined;
+    const exit = for (after) |node| {
+        if (tree.is(node, "VariableDeclarationStatement")) {
+            scoped[0] = try body(after_fn);
+            break scoped[0..];
+        }
+    } else after;
+    var edit: Edit = .{ .a = a, .ids = ids, .after = exit };
     try edit.instrument(block, before, true);
 }
 

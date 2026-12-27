@@ -96,8 +96,8 @@ test('Foundry pin, ignored directories, artifacts and build records survive proj
 	const data = JSON.parse(readFileSync(join(buildInfos, record), 'utf8'))
 	assert.equal(data.solcVersion, '0.8.29')
 	assert.equal(data.input.settings.optimizer.enabled, true)
-	assert.equal(data.input.sources[file].content, 'contract C {}')
-	assert.ok(data.output.contracts[file].C)
+	assert.equal(data.input.sources['src/skipper/C.sol'].content, 'contract C {}')
+	assert.ok(data.output.contracts['src/skipper/C.sol'].C)
 	const dir = join(artifacts, 'tevm-zig')
 	const [entry] = readdirSync(dir)
 	assert.equal(JSON.parse(readFileSync(join(dir, entry), 'utf8')).contractName, 'C')
@@ -173,4 +173,124 @@ test('an in-memory virtual source can subsequently be published and restored', (
 	rmSync(file)
 	compiler.compileSource(src)
 	assert.equal(readFileSync(file, 'utf8'), src)
+})
+
+test('inline builds keep imported units separate from the virtual entry', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'dep'))
+	writeFileSync(join(root, 'dep/B.sol'), 'contract B {}')
+	const c = Compiler.fromRoot(root, { includePaths: ['dep'] })
+	const output = c.compileSource('import "B.sol"; contract A is B {}')
+	assert.equal(output.hasCompilerErrors(), false)
+	const files = output.artifacts
+	assert.equal(Object.keys(files).length, 2)
+	const key = Object.keys(files).find((k) => k.endsWith('.sol') && k.includes('virtual-'))
+	assert.equal(files[key].contracts.A.name, 'A')
+	assert.equal(files['B.sol'].contracts.B.name, 'B')
+	assert.ok(output.artifactsJson.contracts[key].A)
+	assert.ok(output.artifactsJson.sources['B.sol'])
+})
+
+test('source and project builds inherit nested settings and replace output selection', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'src'))
+	writeFileSync(join(root, 'foundry.toml'), '[profile.default]\nevm_version="paris"\noptimizer=true\n')
+	const c = Compiler.fromFoundryRoot(root, { buildInfoEnabled: true })
+	const text = 'contract A { function f() external pure returns(uint){return 0;} }'
+	writeFileSync(join(root, 'src/A.sol'), text)
+	const opts = { solcSettings: { optimizer: { runs: 1 } } }
+	c.compileSource(text, opts)
+	c.compileProject(opts)
+	const folder = c.getPaths().buildInfos
+	assert.equal(readdirSync(folder).length, 2)
+	for (const f of readdirSync(folder)) {
+		const { input } = JSON.parse(readFileSync(join(folder, f), 'utf8'))
+		assert.equal(input.settings.evmVersion, 'paris')
+		assert.deepEqual(input.settings.optimizer, { enabled: true, runs: 1 })
+	}
+	const synthetic = Compiler.fromRoot(root, {
+		cacheEnabled: false,
+		solcSettings: { optimizer: { enabled: true }, outputSelection: { '*': { '*': ['abi'] } } },
+	})
+	const result = synthetic.compileSource(text, {
+		solcSettings: { optimizer: { runs: 1 }, outputSelection: { '*': { '*': ['evm.bytecode.object'] } } },
+	})
+	assert.ok(result.artifact.contracts.A.creationBytecode.hex)
+	assert.equal(result.artifact.contracts.A.abi, null)
+})
+
+test('root-relative and relative imports refer to a single declaration in project builds', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'src'))
+	writeFileSync(join(root, 'foundry.toml'), '[profile.default]\n')
+	writeFileSync(join(root, 'src/A.sol'), 'import "src/B.sol"; contract A is B {}')
+	writeFileSync(join(root, 'src/B.sol'), 'contract B {}')
+	const c = Compiler.fromFoundryRoot(root)
+	assert.equal(Object.keys(c.compileProject().artifacts).length, 2)
+	assert.equal(c.compileContract('B').artifact.contracts.B.name, 'B')
+})
+
+test('Hardhat project defaults ignore our own per-call build records', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'contracts'))
+	writeFileSync(join(root, 'contracts/A.sol'), 'contract A {}')
+	mkdirSync(join(root, 'artifacts/build-info'), { recursive: true })
+	writeFileSync(
+		join(root, 'artifacts/build-info/project.json'),
+		JSON.stringify({ solcVersion: '0.8.29', input: { settings: {} } }),
+	)
+	Compiler.fromHardhatRoot(root).compileProject({ solcVersion: '0.8.30', buildInfoEnabled: true })
+	assert.equal(Compiler.fromHardhatRoot(root).compileProject().artifact.solcVersion, '0.8.29')
+})
+
+test('AST validation retains compiler diagnostics and resolves fixed array overloads with sparse output', () => {
+	const ast = new Ast({ solcSettings: { outputSelection: { '*': { '*': ['abi'] } } } })
+	ast.fromSource('contract A {function run(uint[2] calldata) external {} function run(uint[3] calldata) external {}}')
+	ast.validate()
+	ast.injectShadowAtEdges('run(uint256[2])', { before: 'require(true);' }).validate()
+	const functions = ast.sourceUnit().nodes.find((x) => x.name === 'A').nodes
+	assert.deepEqual(
+		functions.map((x) => x.body.statements.length),
+		[1, 0],
+	)
+	assert.throws(() => ast.fromSource('contract A {uint x = ;}'), /ParserError/)
+	assert.throws(() => ast.injectShadow('function broken( {'), /ParserError/)
+})
+
+test('public contract snapshots normalize bytecode and reject invalid input', () => {
+	const { Contract } = require('..')
+	const c = new Contract({ name: 'A', creationBytecode: '6000', deployedBytecode: { bytes: [1, 2] } })
+	assert.equal(c.creationBytecode.hex, '0x6000')
+	assert.deepEqual(c.creationBytecode.bytes.subarray(0, 1), Uint8Array.of(96))
+	assert.equal(c.deployedBytecode.hex, '0x0102')
+	const copy = new Contract(c.toJson())
+	assert.equal(copy.creationBytecode.hex, c.creationBytecode.hex)
+	for (const value of ['xyz', { bytes: [256] }, { bytes: [-1] }, { bytes: [1.5] }, { hex: '0x123' }])
+		assert.throws(() => new Contract({ name: 'A', creationBytecode: value }))
+})
+
+test('file inputs and compiler roots retain a stable canonical identity', (t) => {
+	const root = workspace(t)
+	const original = process.cwd()
+	try {
+		process.chdir(root)
+		mkdirSync('sub')
+		writeFileSync('sub/A.sol', 'import "./B.sol"; contract A is B {}')
+		writeFileSync('sub/B.sol', 'contract B {}')
+		const c = Compiler.fromRoot('sub')
+		const files = c.compileFiles([join(root, 'sub/A.sol'), 'sub/B.sol', 'sub/../sub/B.sol'])
+		assert.equal(files.hasCompilerErrors(), false)
+		assert.equal(Object.keys(files.artifacts).length, 2)
+		process.chdir(original)
+		assert.equal(Object.keys(c.compileProject({ cacheEnabled: false }).artifacts).length, 2)
+		assert.throws(() => c.compileProject({ language: 'vyper' }), /Solidity/i)
+	} finally {
+		process.chdir(original)
+	}
+})
+
+test('exit hooks declaring local variables use a fresh scope at each exit', () => {
+	const ast = new Ast().fromSource('contract A { function f() external pure returns(uint) { return 1; } }')
+	ast.injectShadowAtEdges('f()', { after: 'uint saved = 1; require(saved > 0);' }).validate()
+	assert.equal(ast.compile().hasCompilerErrors(), false)
 })

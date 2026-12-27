@@ -11,10 +11,10 @@ pub const Language = enum {
 
     pub fn fromPath(path: String) !Language {
         const ext = std.fs.path.extension(path);
-        if (std.mem.eql(u8, ext, ".sol")) return .solidity;
-        if (std.mem.eql(u8, ext, ".yul")) return .yul;
-        if (std.mem.eql(u8, ext, ".vy")) return .vyper;
-        if (std.mem.eql(u8, ext, ".json")) return .solidity_ast;
+        if (std.ascii.eqlIgnoreCase(ext, ".sol")) return .solidity;
+        if (std.ascii.eqlIgnoreCase(ext, ".yul")) return .yul;
+        if (std.ascii.eqlIgnoreCase(ext, ".vy") or std.ascii.eqlIgnoreCase(ext, ".vyi")) return .vyper;
+        if (std.ascii.eqlIgnoreCase(ext, ".json")) return .solidity_ast;
         return error.UnknownLanguage;
     }
 

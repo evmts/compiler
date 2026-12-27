@@ -157,25 +157,30 @@ fn encode(a: Allocator, value: anytype) !String {
 fn loadFiles(a: Allocator, io: std.Io, req: Request, language: *tevm.Language) ![]const tevm.Source {
     var remaining: usize = (tevm.Config{}).max_input_bytes;
     const sources = try a.alloc(tevm.Source, req.files.len);
-    for (sources, req.files, 0..) |*src, path, i| {
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    var count: usize = 0;
+    for (req.files) |path| {
         if (std.mem.findScalar(u8, path, 0) != null) return error.InvalidPath;
-        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(remaining));
+        const canonical = try std.Io.Dir.cwd().realPathFileAlloc(io, path, a);
+        if ((try seen.getOrPut(a, canonical)).found_existing) continue;
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, canonical, a, .limited(remaining));
         remaining -= bytes.len;
         const trimmed = std.mem.trimStart(u8, bytes, " \r\n\t");
-        var lang = tevm.Language.fromPath(path) catch if (std.mem.startsWith(u8, trimmed, "{"))
+        var lang = tevm.Language.fromPath(canonical) catch if (std.mem.startsWith(u8, trimmed, "{"))
             tevm.Language.solidity_ast
-        else if (req.override) req.language else return error.UnknownLanguage;
+        else if (req.override) req.language else if (std.fs.path.extension(canonical).len == 0) tevm.Language.solidity else return error.UnknownLanguage;
         if (lang == .solidity_ast) {
             if (!std.mem.startsWith(u8, trimmed, "{")) return error.InvalidAstSource;
         } else if (req.override) lang = req.language;
-        if (i == 0) language.* = lang;
+        if (count == 0) language.* = lang;
         if (language.* != lang) {
             if (language.* == .solidity_ast or lang == .solidity_ast) return error.MixedInput;
             return error.MixedLanguages;
         }
-        src.* = .{ .path = path, .content = bytes };
+        sources[count] = .{ .path = canonical, .content = bytes };
+        count += 1;
     }
-    return sources;
+    return sources[0..count];
 }
 
 fn dispatch(s: *Session, a: Allocator, req: Request) !String {
@@ -236,6 +241,8 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
                 .token = if (req.op == .compile and !use_virtual and s.init_options.cache) out.memo_token else null,
                 .project = use_virtual or req.op == .project or req.op == .contract,
                 .virtual = virtual,
+                .virtualKey = if (use_virtual) sources[0].path else null,
+                .projectRoot = if (req.op == .project or req.op == .contract) project.?.paths.root else null,
                 .language = @tagName(language),
                 .cacheHit = out.cache_hit,
                 .selected = if (req.op == .contract and out.contracts.len == 1) out.contracts[0].source_path else null,
@@ -243,6 +250,36 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
         },
         else => {},
     }
+    var parser: AstCompiler = .{ .compiler = compiler, .scratch = a };
+    return editAst(&parser, a, req) catch |err| {
+        if (err == error.InvalidSolidity) {
+            if (parser.detail) |detail| return encode(a, .{ .parseError = detail });
+        }
+        return err;
+    };
+}
+
+// AST operations consume their temporary compiler output. Keep the source
+// diagnostic alive until this request has crossed the Node-API boundary.
+const AstCompiler = struct {
+    compiler: *tevm.Compiler(.{}),
+    allocator: Allocator = gpa,
+    scratch: Allocator,
+    detail: ?String = null,
+
+    pub fn compileSource(self: *AstCompiler, language: tevm.Language, source: String, settings: tevm.Settings) !tevm.Output {
+        var output = try self.compiler.compileSource(language, source, settings);
+        errdefer output.deinit();
+        for (output.diagnostics) |diagnostic| {
+            if (diagnostic.severity != .@"error") continue;
+            self.detail = try self.scratch.dupe(u8, diagnostic.formatted_message orelse diagnostic.message);
+            break;
+        }
+        return output;
+    }
+};
+
+fn editAst(compiler: *AstCompiler, a: Allocator, req: Request) !String {
     var ast = if (req.ast) |value| try tevm.Ast.fromJson(gpa, value) else if (req.op == .parse)
         try tevm.Ast.fromSource(compiler, req.target)
     else

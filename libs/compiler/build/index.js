@@ -3,7 +3,7 @@
 // The public JS API only owns snapshots. All compiler sessions, process I/O,
 // project configuration and transactional edits live in the Zig module.
 const { homedir } = require('node:os')
-const { join } = require('node:path')
+const { join, resolve } = require('node:path')
 const { Worker } = require('node:worker_threads')
 const create = require('./native.cjs')
 const env = () => ({ home: homedir(), path: process.env.PATH ?? '' })
@@ -60,12 +60,35 @@ function checkOptions(opts) {
 	}
 }
 
-function settings(opts, language) {
+// Standard JSON objects merge by field. A selection is a complete replacement.
+function mergeSettings(base, patch) {
+	if (!base || !patch) return patch ?? base
+	return Object.fromEntries(
+		Object.entries({ ...base, ...patch }).map(([key, v]) => {
+			const prior = Object.hasOwn(base, key) ? base[key] : undefined
+			if (v === undefined) return [key, prior]
+			if (
+				key !== 'outputSelection' &&
+				v &&
+				typeof v === 'object' &&
+				!Array.isArray(v) &&
+				prior &&
+				typeof prior === 'object' &&
+				!Array.isArray(prior)
+			) {
+				return [key, mergeSettings(prior, v)]
+			}
+			return [key, v]
+		}),
+	)
+}
+
+function settings(opts, language, requireAst = false) {
 	if (language === 'vyper') {
 		if (!opts.vyperSettings && !opts.includePaths && !opts.libraryPaths) return {}
 		const { path, searchPaths, ...options } = opts.vyperSettings ?? {}
 		const paths = [...(searchPaths ?? []), ...(opts.includePaths ?? []), ...(opts.libraryPaths ?? [])]
-		if (paths.length) options.search_paths = paths
+		if (paths.length) options.search_paths = paths.map((dir) => resolve(opts.root ?? '.', dir))
 		options.outputSelection ??= {
 			'*': ['abi', 'evm.bytecode.object', 'evm.deployedBytecode.object', 'evm.methodIdentifiers', 'ast'],
 		}
@@ -77,7 +100,7 @@ function settings(opts, language) {
 	}
 	if (extra.metadata) {
 		const { cborMetadata, ...fields } = extra.metadata
-		extra.metadata = { ...fields, appendCBOR: cborMetadata }
+		extra.metadata = cborMetadata === undefined ? fields : { ...fields, appendCBOR: cborMetadata }
 	}
 	if (!Object.values(extra.outputSelection ?? {}).some((group) => Object.values(group).some((items) => items.length))) {
 		extra.outputSelection = {
@@ -96,6 +119,11 @@ function settings(opts, language) {
 				],
 			},
 		}
+	}
+	if (requireAst) {
+		const selection = extra.outputSelection
+		const files = selection['*'] ?? {}
+		extra.outputSelection = { ...selection, '*': { ...files, '': [...new Set([...(files[''] ?? []), 'ast'])] } }
 	}
 	return { json: JSON.stringify({ viaIR: viaIr, evmVersion, remappings, optimizer, ...extra }) }
 }
@@ -151,7 +179,7 @@ class Compiler {
 	}
 	constructor(opts = {}, root = process.cwd(), layout = 'synthetic') {
 		this.#options = clone(opts)
-		this.#project = { root, layout }
+		this.#project = { root: require('node:fs').realpathSync(root), layout }
 		this.#session = open(opts, this.#project)
 		contractLogging = opts.loggingLevel
 	}
@@ -173,7 +201,16 @@ class Compiler {
 	#run(req, opts = {}) {
 		checkOptions(opts)
 		const base = this.#options
-		const options = { ...base, ...opts, solcSettings: { ...base.solcSettings, ...opts.solcSettings } }
+		const options = {
+			...base,
+			...opts,
+			root: this.#project.root,
+			solcSettings: mergeSettings(base.solcSettings, opts.solcSettings),
+			vyperSettings: mergeSettings(base.vyperSettings, opts.vyperSettings),
+		}
+		const projectBuild = req.op === 'project' || req.op === 'contract'
+		if (projectBuild && options.language && options.language !== 'solidity')
+			throw new Error('Project builds support Solidity only. Use compileFiles for other languages.')
 		const session = [
 			'solcVersion',
 			'cacheEnabled',
@@ -185,20 +222,17 @@ class Compiler {
 		].some((key) => key in opts && opts[key] !== base[key])
 			? open(options, this.#project)
 			: this.#session
-		if (this.#project.layout !== 'synthetic' && (req.op === 'project' || req.op === 'contract')) {
+		if (this.#project.layout !== 'synthetic') {
 			const { settings: profile } = call(session, { op: 'defaults' })
-			options.solcSettings = {
-				...base.solcSettings,
-				...present({
-					optimizer: profile.optimizer,
-					evmVersion: profile.evm_version,
-					viaIr: profile.via_ir,
-					remappings: profile.remappings?.length ? profile.remappings : undefined,
-				}),
-				...opts.solcSettings,
-			}
+			const defaults = present({
+				optimizer: profile.optimizer,
+				evmVersion: profile.evm_version,
+				viaIr: profile.via_ir,
+				remappings: profile.remappings?.length ? profile.remappings : undefined,
+			})
+			options.solcSettings = mergeSettings(mergeSettings(base.solcSettings, defaults), opts.solcSettings)
 		}
-		const inferred = req.op === 'files' && req.files[0]?.endsWith('.vy') ? 'vyper' : 'solidity'
+		const inferred = req.op === 'files' && /\.vyi?$/i.test(req.files[0]) ? 'vyper' : 'solidity'
 		const language = req.language ?? (req.op === 'files' ? inferred : options.language) ?? 'solidity'
 		const canReuse = session === this.#session && req.op === 'compile'
 		const memo = canReuse ? this.#memo : undefined
@@ -282,6 +316,8 @@ class Ast {
 			ast: op === 'parse' ? undefined : JSON.stringify(this.#unit),
 			...request,
 		})
+		if (unit.parseError)
+			throw Object.assign(new Error('Analysis of the AST failed: ' + unit.parseError), { code: 'InvalidSolidity' })
 		this.#compiled = undefined
 		this.#unit = unit
 		return this
@@ -312,7 +348,7 @@ class Ast {
 			const response = call(this.#session, {
 				op: 'compile',
 				language: 'solidity_ast',
-				settings: settings(this.#options, 'solidity'),
+				settings: settings(this.#options, 'solidity', true),
 				sources: [{ path, content: JSON.stringify(this.#unit) }],
 			})
 			// Retain the unmodified source unit before JS artifact normalization.
@@ -341,9 +377,20 @@ class Ast {
 
 function bytecode(value) {
 	if (value == null) return
-	if (value instanceof Uint8Array) return { hex: '0x' + Buffer.from(value).toString('hex'), bytes: Array.from(value) }
-	const hex = call(tools, { op: 'hex', target: value })
-	return { hex, bytes: Array.from(Buffer.from(hex.slice(2), 'hex')) }
+	if (typeof value === 'string') {
+		const hex = call(tools, { op: 'hex', target: value })
+		return { hex, bytes: Array.from(Buffer.from(hex.slice(2), 'hex')) }
+	}
+	if (typeof value.hex === 'string') return bytecode(value.hex)
+	const bytes = value instanceof Uint8Array ? value : value.type === 'Buffer' ? value.data : value.bytes
+	if (
+		!(bytes instanceof Uint8Array) &&
+		(!Array.isArray(bytes) || !Array.from(bytes).every((n) => Number.isInteger(n) && n >= 0 && n <= 255))
+	) {
+		throw new TypeError('Bytecode must contain bytes in the range 0 to 255.')
+	}
+	const copy = Buffer.from(bytes)
+	return { hex: '0x' + copy.toString('hex'), bytes: Array.from(copy) }
 }
 
 function linked(code) {
@@ -392,7 +439,15 @@ class Contract {
 	#state
 	constructor(state, owner) {
 		if (typeof state?.name !== 'string') throw new TypeError('A contract name is required.')
-		this.#state = owner === internal ? present(state) : clone(present(state))
+		if (owner === internal) this.#state = present(state)
+		else
+			this.#state = clone(
+				present({
+					...state,
+					creationBytecode: bytecode(state.creationBytecode),
+					deployedBytecode: bytecode(state.deployedBytecode),
+				}),
+			)
 	}
 	static fromSolcContractOutput(name, value) {
 		return new Contract(snapshot(name, typeof value === 'string' ? JSON.parse(value) : value))
@@ -438,7 +493,7 @@ class Contract {
 					const field = this.#state[key]
 					if (field == null) return null
 					if ((key === 'creationBytecode' || key === 'deployedBytecode') && field.bytes) {
-						return { hex: field.hex, bytes: field.bytes.slice() }
+						return { hex: field.hex, bytes: Uint8Array.from(field.bytes) }
 					}
 					return typeof field === 'object' ? clone(field) : field
 				},
@@ -531,11 +586,17 @@ class CompileOutput {
 		for (const path of new Set([...Object.keys(raw.sources), ...Object.keys(raw.contracts)])) {
 			const file = Object.hasOwn(raw.sources, path) ? raw.sources[path] : {}
 			const items = Object.hasOwn(raw.contracts, path) ? raw.contracts[path] : {}
-			const sourcePath = virtual ?? path
+			const mapped =
+				virtual && path === response.virtualKey
+					? virtual
+					: response.projectRoot
+						? resolve(response.projectRoot, path)
+						: undefined
+			const sourcePath = mapped ?? path
 			const ast = vyper ? undefined : file.ast
 			if (ast) normalizeNodes(ast)
 			if (vyper) file.ast = {}
-			if (virtual) {
+			if (mapped && mapped !== path) {
 				for (const obj of [raw.contracts, raw.sources]) {
 					if (Object.hasOwn(obj, path)) {
 						obj[sourcePath] = obj[path]

@@ -212,9 +212,11 @@ Choose `.foundry`, `.hardhat` or `.synthetic` explicitly. Inspect
 `project.paths` for canonical roots and resolved directories. The Foundry
 adapter reads the default profile's paths, version, optimizer, EVM version,
 via-IR flag and remappings. The Hardhat adapter reads compiler settings
-from the newest build-info JSON with deterministic filename tie breaking.
+from the newest external build-info JSON with deterministic filename tie breaking.
 JavaScript configuration is never executed. Reopen after a settings change.
-Source files are reread in sorted order on each call. Use `compileProject`
+Source files are reread in sorted order on each call. Project source unit
+names are root-relative inside the standard JSON graph and build records.
+JavaScript maps the resulting artifacts back to their absolute paths. Use `compileProject`
 for all Solidity sources. A contract name must be unique. Selection narrows
 `output.contracts` and keeps the complete backend response in `output.raw`.
 

@@ -175,6 +175,8 @@ fn latestBuildInfo(a: Allocator, io: Io, folder: String) !?BuildInfo {
     var filename: ?String = null;
     while (try iterator.next(io)) |entry| {
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".json")) continue;
+        // A one-off override written by this bridge is not Hardhat's configuration.
+        if (std.mem.startsWith(u8, entry.name, "tevm-") and entry.name.len == "tevm-".len + 64 + ".json".len) continue;
         const time = (try dir.statFile(io, entry.name, .{})).mtime.toNanoseconds();
         if (time < newest or (time == newest and filename != null and std.mem.lessThan(u8, entry.name, filename.?))) continue;
         filename = try a.dupe(u8, entry.name);
@@ -306,7 +308,25 @@ pub fn compileProject(self: Project, compiler: anytype, overrides: Input.Setting
     const files = try self.sourceFiles(scratch.allocator(), compiler.io, .solidity);
     try self.checkVersion(a, compiler.io, compiler.options);
     const settings = self.effectiveSettings(overrides);
-    var result = try compiler.compileFiles(.cwd(), files, settings);
+    // Use one logical source name for both "./B.sol" and "src/B.sol"
+    // inside src/A.sol. Never change process cwd to resolve project files.
+    const root = try Dir.openDirAbsolute(compiler.io, self.paths.root, .{});
+    defer root.close(compiler.io);
+    const names = try scratch.allocator().alloc(String, files.len);
+    for (names, files) |*name, file| {
+        const dir = self.paths.root;
+        name.* = if (std.mem.startsWith(u8, file, dir) and file.len > dir.len and
+            (path.isSep(dir[dir.len - 1]) or path.isSep(file[dir.len])))
+            std.mem.trimStart(u8, file[dir.len..], path.sep_str)
+        else
+            file;
+        if (path.sep != '/') {
+            const normalized = try scratch.allocator().dupe(u8, name.*);
+            std.mem.replaceScalar(u8, normalized, path.sep, '/');
+            name.* = normalized;
+        }
+    }
+    var result = try compiler.compileFiles(root, names, settings);
     // A project can import a library outside the enumerated source tree.
     // Let solc resolve that import under the explicit project root. A disk
     // callback can observe changing files, so its result is never memoized.
@@ -322,7 +342,7 @@ pub fn compileProject(self: Project, compiler: anytype, overrides: Input.Setting
             options.allow_paths = self.paths.allowed_paths;
             var resolver = @TypeOf(compiler.*).init(a, compiler.io, options);
             defer resolver.deinit();
-            return resolver.compileFiles(.cwd(), files, settings);
+            return resolver.compileFiles(root, names, settings);
         }
     }
     return result;

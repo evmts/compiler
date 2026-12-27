@@ -8,7 +8,7 @@ const Allocator = std.mem.Allocator;
 pub const Strategy = enum { safe, replace };
 
 fn metadata(key: String) bool {
-    for ([_]String{ "id", "src", "nameLocation", "nameLocations", "referencedDeclaration", "typeDescriptions" }) |ignored| {
+    for ([_]String{ "id", "src", "nameLocation", "nameLocations", "referencedDeclaration", "typeDescriptions", "isConstant", "isLValue", "isPure", "lValueRequested", "argumentTypes", "overloadedDeclarations" }) |ignored| {
         if (eq(key, ignored)) return true;
     }
     return false;
