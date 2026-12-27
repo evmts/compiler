@@ -294,3 +294,67 @@ test('exit hooks declaring local variables use a fresh scope at each exit', () =
 	ast.injectShadowAtEdges('f()', { after: 'uint saved = 1; require(saved > 0);' }).validate()
 	assert.equal(ast.compile().hasCompilerErrors(), false)
 })
+
+test('solc 0.8.20 accepts large inputs and never reads missing imports from cwd', {
+	skip: !Compiler.isSolcVersionInstalled('0.8.20'),
+}, (t) => {
+	const root = workspace(t)
+	const compiler = Compiler.fromRoot(root, { solcVersion: '0.8.20', cacheEnabled: false })
+	const output = compiler.compileSource('/*' + 'ab'.repeat(50000) + '*/ contract A{}', { solcVersion: undefined })
+	assert.equal(output.artifact.solcVersion, '0.8.20')
+	assert.ok(output.artifact.contracts.A.creationBytecode.hex)
+	const file = join(root, 'Dep.sol')
+	writeFileSync(file, 'contract Dep{}')
+	const imported = compiler.compileSource('import "' + file + '"; contract A is Dep{}')
+	assert.equal(imported.hasCompilerErrors(), true)
+})
+
+test('source maps infer Yul and reject mixed languages without an explicit override', () => {
+	const compiler = new Compiler({ cacheEnabled: false })
+	assert.equal(
+		compiler.compileSources({ 'Echo.YUL': 'object "Echo" {code {stop()}}' }).artifact.contracts.Echo.name,
+		'Echo',
+	)
+	assert.throws(() => compiler.compileSources({ 'A.sol': 'contract A{}', 'B.vy': '' }), /share the same language/)
+})
+
+test('compileContract discovers only the target and its transitive imports across Foundry roots', (t) => {
+	const root = workspace(t)
+	for (const dir of ['src', 'test', 'script']) mkdirSync(join(root, dir))
+	writeFileSync(join(root, 'foundry.toml'), '[profile.default]\noptimizer_runs=500\nsolc="./bin/solc"\n')
+	writeFileSync(join(root, 'src/Base.sol'), 'contract Base { uint public x; }')
+	writeFileSync(join(root, 'src/Uses.sol'), 'import "./Base.sol"; contract Uses is Base {}')
+	writeFileSync(join(root, 'test/Probe.t.sol'), 'import "src/Uses.sol"; contract Probe is Uses {}')
+	writeFileSync(join(root, 'script/Launch.sol'), 'contract Launch {}')
+	writeFileSync(join(root, 'src/Bad.sol'), 'contract Bad { uint x = "s"; }')
+	const c = Compiler.fromFoundryRoot(root, { buildInfoEnabled: true })
+	assert.equal(c.compileProject().hasCompilerErrors(), true)
+	const ok = c.compileContract('Probe')
+	assert.equal(ok.hasCompilerErrors(), false)
+	assert.equal(ok.artifact.contracts.Probe.abi[0].name, 'x')
+	const folder = c.getPaths().buildInfos
+	const data = JSON.parse(readFileSync(join(folder, readdirSync(folder)[0]), 'utf8'))
+	assert.deepEqual(Object.keys(data.input.sources).sort(), ['src/Base.sol', 'src/Uses.sol', 'test/Probe.t.sol'])
+	assert.deepEqual(data.input.settings.optimizer, { enabled: true, runs: 500 })
+	writeFileSync(join(root, 'src/Broken.sol'), 'contract Broken {')
+	assert.equal(c.compileContract('Launch').artifact.contracts.Launch.name, 'Launch')
+	assert.equal(c.compileContract('Bad').hasCompilerErrors(), true)
+})
+
+test('Foundry remappings combine TOML, text files and discovered library sources', (t) => {
+	const root = workspace(t)
+	for (const dir of ['src', 'lib/auto/src', 'deps/one', 'deps/two']) mkdirSync(join(root, dir), { recursive: true })
+	writeFileSync(join(root, 'foundry.toml'), '[profile.default]\nremappings=["one/=deps/one/"]\n')
+	writeFileSync(join(root, 'remappings.txt'), 'two/=deps/two/\n')
+	writeFileSync(join(root, 'deps/one/A.sol'), 'contract A {}')
+	writeFileSync(join(root, 'deps/two/B.sol'), 'contract B {}')
+	writeFileSync(join(root, 'lib/auto/src/C.sol'), 'contract C {}')
+	writeFileSync(
+		join(root, 'src/D.sol'),
+		'import "one/A.sol"; import "two/B.sol"; import "auto/C.sol"; contract D is A,B,C {}',
+	)
+	const c = Compiler.fromFoundryRoot(root)
+	const out = c.compileContract('D')
+	assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.diagnostics))
+	assert.ok(out.artifact.contracts.D)
+})

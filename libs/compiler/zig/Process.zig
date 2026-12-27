@@ -55,8 +55,25 @@ pub fn run(
         }
     }
     for (args.items) |arg| if (arg.len == 0 or std.mem.findScalar(u8, arg, 0) != null) return error.InvalidArgument;
+    return invoke(allocator, io, args.items, input, max_output_bytes) catch |err| {
+        // Older solc versions reject --no-import-callback. Keep them out of
+        // the working directory and give the import callback an empty root.
+        if (err != error.UnknownImportFlag or vyper or options.base_path != null) return err;
+        var nonce: [16]u8 = undefined;
+        io.random(&nonce);
+        const prefix = if (@import("builtin").os.tag == .windows) "" else "/tmp/";
+        const empty = try std.fmt.allocPrint(allocator, "{s}tevm-empty-{x}", .{ prefix, &nonce });
+        defer allocator.free(empty);
+        const cwd = Io.Dir.cwd();
+        try cwd.createDir(io, empty, if (@import("builtin").os.tag == .windows) .default_dir else .fromMode(0o700));
+        defer cwd.deleteDir(io, empty) catch {};
+        return invoke(allocator, io, &.{ options.solc, "--standard-json", "--base-path", empty }, input, max_output_bytes);
+    };
+}
+
+fn invoke(allocator: Allocator, io: Io, argv: []const String, input: String, max_output_bytes: usize) ![]u8 {
     var child = try std.process.spawn(io, .{
-        .argv = args.items,
+        .argv = argv,
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .pipe,
@@ -83,8 +100,16 @@ pub fn run(
         else => return err,
     }
     try reader.checkAnyError();
-    try writer.await(io);
+    // An unsupported option can close stdin before a large write completes.
+    const written = writer.await(io);
     const term = try child.wait(io);
-    if (!term.success()) return error.CompilerProcessFailed;
+    if (!term.success()) {
+        const stderr = reader.reader(1).buffered();
+        if (std.mem.find(u8, stderr, "unrecognised option '--no-import-callback'") != null or
+            std.mem.find(u8, stderr, "unrecognized option '--no-import-callback'") != null)
+            return error.UnknownImportFlag;
+        return error.CompilerProcessFailed;
+    }
+    try written;
     return reader.toOwnedSlice(0);
 }

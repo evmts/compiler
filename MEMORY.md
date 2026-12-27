@@ -42,7 +42,11 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
   Treat sourceUnit views as read-only. Successful edits invalidate older views.
 - Project trusts its configuration, paths and compiler binaries. The walker
   skips symlinks and generated directories. Filesystem import callbacks
-  bypass memoization. The SVM installer trusts the official HTTPS manifest,
+  bypass memoization. The discovery pass for named contracts owns a separate
+  output arena. Only names borrowed from the caller's file list survive it.
+  On older solc, the unsupported import flag is replaced by an exclusively
+  created empty base directory for the duration of the child process.
+  The SVM installer trusts the official HTTPS manifest,
   checks its SHA-256 before exclusive publication, and assumes a trusted
   per-user installation directory. Existing executable files are trusted.
 - The benchmark probe and example are standalone executables. Inputs to the
@@ -108,8 +112,8 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
 - `libs/compiler/zig/DiskCache.zig` ae6f73fbe35d5c38f321168571822ebf5038e89f8fa4888506ba5b24ae263c1a
 - `libs/compiler/zig/Input.zig` 50495f8fa9ba7886ab43c26a2a38bd2d5deff5495126c9078aade11edcf54d31
 - `libs/compiler/zig/Output.zig` a0ea90248079ec34258f406946856bc99c4c93023118bcbb854bc54bba7a9f90
-- `libs/compiler/zig/Process.zig` 95d0a1abd778be8511d5e8f4240f58531470826821c493981fcf9d2d11f64d0a
-- `libs/compiler/zig/Project.zig` 73fea376ad1b3e1f2342ce805f2224d089f328676bf43a43b556f2d6f85da40c
+- `libs/compiler/zig/Process.zig` fb06db83bbdb2051f11b3d5dd5b408864733908c69145c65baff4e9a21b34e1b
+- `libs/compiler/zig/Project.zig` 5ed6345582b5119417cac9557101ff24e9f595362b0f3249fb2ddfc7a8f65115
 - `libs/compiler/zig/Solc.zig` d353516d9677f6bbca3344e872cb0f99bcee5a1ef623c99878e7b594b9e32ec5
 - `libs/compiler/zig/ast/edges.zig` f3fdd21c4c7e481e8b631e15f8c2556dc403355ff1d2d98bf428cf8627b1e3f1
 - `libs/compiler/zig/ast/stitch.zig` 31479d4f7e761f23d429afb0a4d34116de356bdf0f04610917c9051cf73d1888

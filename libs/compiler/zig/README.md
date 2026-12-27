@@ -43,7 +43,9 @@ const b = out.contract("B.sol", "B") orelse return error.MissingContract;
   supplied names. `compileFiles` reads relative to the given directory
   and infers the language from .sol, .json (Solidity AST), .yul or .vy.
   Pass `.solidity_ast` with a serialized source unit to compile an AST.
-- The default solc invocation disables filesystem imports. Supply the whole
+- The default solc invocation disables filesystem imports. For older solc
+  releases that reject the flag, the bridge retries with a private, empty
+  base directory and removes it after the process exits. Supply the whole
   graph as a source map or explicitly opt in with `base_path` and optional
   `include_paths`. Vyper uses its own import rules. A directory argument
   does not sandbox filesystem access. Treat paths and executables as trusted.
@@ -211,14 +213,15 @@ if (output.hasCompilerErrors()) return error.CompilationFailed;
 Choose `.foundry`, `.hardhat` or `.synthetic` explicitly. Inspect
 `project.paths` for canonical roots and resolved directories. The Foundry
 adapter reads the default profile's paths, version, optimizer, EVM version,
-via-IR flag and remappings. The Hardhat adapter reads compiler settings
+via-IR flag and remappings. It merges explicit mappings from TOML and remappings.txt
+before adding conventional library mappings for lib/*/src. A TOML solc
+path is ignored. Select a trusted executable explicitly. The Hardhat adapter reads compiler settings
 from the newest external build-info JSON with deterministic filename tie breaking.
 JavaScript configuration is never executed. Reopen after a settings change.
 Source files are reread in sorted order on each call. Project source unit
 names are root-relative inside the standard JSON graph and build records.
 JavaScript maps the resulting artifacts back to their absolute paths. Use `compileProject`
-for all Solidity sources. A contract name must be unique. Selection narrows
-`output.contracts` and keeps the complete backend response in `output.raw`.
+for all Solidity sources, including Foundry test and script trees. A contract name must be unique. `compileContract` uses solc in parsing mode to discover the selected unit and its transitive imports before type checking. It narrows `output.contracts` and keeps the complete backend response for that graph in `output.raw`.
 
 To publish a successful output, call
 `project.writeArtifacts(allocator, io, output)`. Enable `capture_input` in

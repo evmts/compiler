@@ -203,7 +203,7 @@ class Compiler {
 		const base = this.#options
 		const options = {
 			...base,
-			...opts,
+			...present(opts),
 			root: this.#project.root,
 			solcSettings: mergeSettings(base.solcSettings, opts.solcSettings),
 			vyperSettings: mergeSettings(base.vyperSettings, opts.vyperSettings),
@@ -219,7 +219,7 @@ class Compiler {
 			'allowPaths',
 			'libraryPaths',
 			'ignoredPaths',
-		].some((key) => key in opts && opts[key] !== base[key])
+		].some((key) => opts[key] != null && opts[key] !== base[key])
 			? open(options, this.#project)
 			: this.#session
 		if (this.#project.layout !== 'synthetic') {
@@ -232,6 +232,8 @@ class Compiler {
 			})
 			options.solcSettings = mergeSettings(mergeSettings(base.solcSettings, defaults), opts.solcSettings)
 		}
+		if (opts.remappings !== undefined && opts.solcSettings?.remappings === undefined)
+			options.solcSettings = { ...options.solcSettings, remappings: opts.remappings }
 		const inferred = req.op === 'files' && /\.vyi?$/i.test(req.files[0]) ? 'vyper' : 'solidity'
 		const language = req.language ?? (req.op === 'files' ? inferred : options.language) ?? 'solidity'
 		const canReuse = session === this.#session && req.op === 'compile'
@@ -264,7 +266,20 @@ class Compiler {
 		const sources = Object.entries(values)
 		const ast = typeof sources[0]?.[1] === 'object'
 		if (sources.some(([, value]) => (typeof value === 'object') !== ast)) throw new Error(mixed)
-		const language = opts?.language ?? this.#options.language ?? 'solidity'
+		let language = opts?.language ?? this.#options.language
+		if (!ast && !language && !inline) {
+			for (const [path] of sources) {
+				const ext = require('node:path').extname(path).toLowerCase()
+				const inferred = { '.vy': 'vyper', '.vyi': 'vyper', '.yul': 'yul', '.sol': 'solidity', '': 'solidity' }[ext]
+				if (!inferred) throw new Error(messages.UnknownLanguage)
+				if (language && language !== inferred)
+					throw new Error(
+						'compileSources requires all entries to share the same language. Provide language explicitly to disambiguate.',
+					)
+				language = inferred
+			}
+		}
+		language ??= 'solidity'
 		if (ast && language !== 'solidity') throw new Error('AST compilation is only supported for Solidity sources.')
 		return this.#run(
 			{
@@ -317,7 +332,7 @@ class Ast {
 			...request,
 		})
 		if (unit.parseError)
-			throw Object.assign(new Error('Analysis of the AST failed: ' + unit.parseError), { code: 'InvalidSolidity' })
+			throw Object.assign(new Error(`Analysis of the AST failed: ${unit.parseError}`), { code: 'InvalidSolidity' })
 		this.#compiled = undefined
 		this.#unit = unit
 		return this
@@ -362,7 +377,13 @@ class Ast {
 	}
 	validate() {
 		const { unit, output } = this.#build()
-		if (!unit) throw new Error('Analysis of the AST failed: ' + (output.errors?.[0]?.message ?? 'missing AST output'))
+		if (!unit)
+			throw new Error(
+				'Analysis of the AST failed: ' +
+					(output.diagnostics.find((item) => item.severity === 'error')?.formattedMessage ??
+						output.diagnostics.find((item) => item.severity === 'error')?.message ??
+						'missing AST output'),
+			)
 		this.#unit = unit
 		return this
 	}

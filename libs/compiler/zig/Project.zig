@@ -42,8 +42,8 @@ const Profile = struct {
     solc: ?String = null,
     evm_version: ?String = null,
     evm: struct { version: ?String = null } = .{},
-    optimizer: bool = false,
-    optimizer_runs: u32 = 200,
+    optimizer: ?bool = null,
+    optimizer_runs: ?u32 = null,
     via_ir: ?bool = null,
 };
 
@@ -92,14 +92,21 @@ pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project
     switch (layout) {
         .synthetic => {},
         .foundry => {
-            version = profile.solc_version orelse profile.solc;
+            version = profile.solc_version;
+            if (version == null) {
+                // Match the Rust adapter's version-only behavior. Never execute
+                // a compiler path supplied by a project's TOML configuration.
+                if (profile.solc) |pin| {
+                    if (std.mem.findAny(u8, pin, "/\\") == null and !std.mem.eql(u8, pin, "solc")) version = pin;
+                }
+            }
             settings = .{
-                .optimizer = .{ .enabled = profile.optimizer, .runs = profile.optimizer_runs },
+                .optimizer = .{ .enabled = profile.optimizer orelse (profile.optimizer_runs != null), .runs = profile.optimizer_runs orelse 200 },
                 .evm_version = profile.evm_version orelse profile.evm.version,
                 .via_ir = profile.via_ir,
                 .remappings = profile.remappings,
             };
-            if (settings.remappings.len == 0) settings.remappings = try loadRemappings(a, io, dir);
+            settings.remappings = try foundryRemappings(a, io, dir, profile);
         },
         .hardhat => if (try latestBuildInfo(a, io, build_infos)) |info| {
             const opts = info.input.settings;
@@ -146,6 +153,45 @@ fn loadFoundry(a: Allocator, io: Io, dir: Dir) !Profile {
     // The nested parser arena is entirely backed by the project's arena.
     const result = try parser.parseString(bytes);
     return result.value.profile.default;
+}
+
+fn appendMapping(a: Allocator, mappings: *std.ArrayList(String), value: String) !void {
+    const sep = std.mem.findScalar(u8, value, '=') orelse return error.InvalidRemapping;
+    if (sep == 0 or sep + 1 == value.len) return error.InvalidRemapping;
+    for (mappings.items) |prior| {
+        if (std.mem.startsWith(u8, prior, value[0 .. sep + 1])) return;
+    }
+    try mappings.append(a, value);
+}
+
+fn foundryRemappings(a: Allocator, io: Io, dir: Dir, profile: Profile) ![]const String {
+    var mappings: std.ArrayList(String) = .empty;
+    for (profile.remappings) |value| try appendMapping(a, &mappings, value);
+    for (try loadRemappings(a, io, dir)) |value| try appendMapping(a, &mappings, value);
+    const start = mappings.items.len;
+    for (profile.libs) |lib| {
+        const folder = dir.openDir(io, lib, .{ .iterate = true }) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        defer folder.close(io);
+        var iterator = folder.iterate();
+        while (try iterator.next(io)) |entry| {
+            if (entry.kind != .directory or entry.name[0] == '.') continue;
+            const relative = try path.join(a, &.{ entry.name, "src" });
+            const source = folder.openDir(io, relative, .{}) catch |err| switch (err) {
+                error.FileNotFound, error.NotDir => continue,
+                else => return err,
+            };
+            source.close(io);
+            const base = try path.join(a, &.{ lib, relative });
+            if (path.sep != '/') std.mem.replaceScalar(u8, base, path.sep, '/');
+            const mapping = try std.fmt.allocPrint(a, "{s}/={s}/", .{ entry.name, base });
+            try appendMapping(a, &mappings, mapping);
+        }
+    }
+    std.mem.sortUnstable(String, mappings.items[start..], {}, less);
+    return mappings.items;
 }
 
 fn loadRemappings(a: Allocator, io: Io, dir: Dir) ![]const String {
@@ -238,34 +284,44 @@ fn less(_: void, a: String, b: String) bool {
 
 /// Returns sorted absolute paths. The caller owns the array and its strings.
 pub fn sourceFiles(self: Project, a: Allocator, io: Io, language: Input.Language) ![]const String {
-    const dir = try Dir.openDirAbsolute(io, self.paths.sources, .{ .iterate = true });
-    defer dir.close(io);
-    var walker = try dir.walkSelectively(a);
-    defer walker.deinit();
     var files: std.ArrayList(String) = .empty;
     errdefer {
         for (files.items) |item| a.free(item);
         files.deinit(a);
     }
-    while (try walker.next(io)) |item| {
-        if (item.kind == .directory) {
-            if (item.basename[0] == '.' or std.mem.eql(u8, item.basename, "node_modules")) continue;
-            if (self.ignored_paths.len != 0) {
-                const name = try path.join(a, &.{ self.paths.sources, item.path });
-                defer a.free(name);
-                if (self.ignoredPath(name)) continue;
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen.deinit(a);
+    const roots = [_]String{ self.paths.sources, self.paths.tests, self.paths.scripts };
+    for (roots[0..if (self.layout == .foundry) @as(usize, 3) else @as(usize, 1)]) |root| {
+        if (self.ignoredPath(root)) continue;
+        const dir = Dir.openDirAbsolute(io, root, .{ .iterate = true }) catch |err| switch (err) {
+            error.FileNotFound => if (self.layout == .foundry) continue else return err,
+            else => return err,
+        };
+        defer dir.close(io);
+        var walker = try dir.walkSelectively(a);
+        defer walker.deinit();
+        while (try walker.next(io)) |item| {
+            if (item.kind == .directory) {
+                if (item.basename[0] == '.' or std.mem.eql(u8, item.basename, "node_modules")) continue;
+                if (self.ignored_paths.len != 0) {
+                    const name = try path.join(a, &.{ root, item.path });
+                    defer a.free(name);
+                    if (self.ignoredPath(name)) continue;
+                }
+                try walker.enter(io, item);
+            } else if (item.kind == .file) {
+                const lang = Input.Language.fromPath(item.path) catch continue;
+                if (lang != language) continue;
+                try files.ensureUnusedCapacity(a, 1);
+                const name = try path.join(a, &.{ root, item.path });
+                errdefer a.free(name);
+                if (self.ignoredPath(name) or (try seen.getOrPut(a, name)).found_existing) {
+                    a.free(name);
+                    continue;
+                }
+                files.appendAssumeCapacity(name);
             }
-            try walker.enter(io, item);
-        } else if (item.kind == .file) {
-            const lang = Input.Language.fromPath(item.path) catch continue;
-            if (lang != language) continue;
-            try files.ensureUnusedCapacity(a, 1);
-            const name = try path.join(a, &.{ self.paths.sources, item.path });
-            if (self.ignoredPath(name)) {
-                a.free(name);
-                continue;
-            }
-            files.appendAssumeCapacity(name);
         }
     }
     std.mem.sortUnstable(String, files.items, {}, less);
@@ -301,7 +357,72 @@ pub fn checkVersion(self: Project, allocator: Allocator, io: Io, options: Option
     if (!std.mem.eql(u8, expected, actual)) return error.CompilerVersionMismatch;
 }
 
+// Ask solc for the import graph without type-checking unrelated contracts.
+// The discovery compiler owns a separate cache, so it cannot evict a prior
+// successful build of the selected closure.
+fn selectFiles(a: Allocator, compiler: anytype, root: Dir, files: []const String, name: String, settings: Input.Settings) ![]const String {
+    if (files.len <= 1) return files;
+    const tree = @import("ast/tree.zig");
+    var options = compiler.options;
+    options.cache_dir = null;
+    options.capture_input = false;
+    var parser = @TypeOf(compiler.*).init(compiler.allocator, compiler.io, options);
+    defer parser.deinit();
+    const parse: Input.Settings = .{ .parse_only = true, .remappings = settings.remappings };
+    var units = try parser.compileFiles(root, files, parse);
+    defer units.deinit();
+    if (units.hasCompilerErrors()) {
+        // Exclude files with parser errors on the discovery pass. If no
+        // declaration can be found, preserve the original diagnostics.
+        var broken: std.StringHashMapUnmanaged(void) = .empty;
+        for (units.diagnostics) |d| {
+            if (d.severity != .@"error") continue;
+            if (d.source_location) |loc| try broken.put(a, tree.text(loc, "file"), {});
+        }
+        var valid: std.ArrayList(String) = .empty;
+        for (files) |file| if (!broken.contains(file)) {
+            try valid.append(a, file);
+        };
+        if (valid.items.len == 0 or valid.items.len == files.len) return files;
+        var retry = try parser.compileFiles(root, valid.items, parse);
+        std.mem.swap(Output, &units, &retry);
+        retry.deinit();
+        if (units.hasCompilerErrors()) return files;
+    }
+    var selected: ?String = null;
+    for (files) |file| {
+        const unit = units.ast(file) orelse continue;
+        _ = tree.contract(unit, name) catch |err| switch (err) {
+            error.ContractNotFound => continue,
+            else => return err,
+        };
+        if (selected != null) return error.AmbiguousContract;
+        selected = file;
+    }
+    const entry = selected orelse return files;
+    var pending: std.ArrayList(String) = .empty;
+    var needed: std.StringHashMapUnmanaged(void) = .empty;
+    try pending.append(a, entry);
+    while (pending.pop()) |file| {
+        if ((try needed.getOrPut(a, file)).found_existing) continue;
+        const unit = units.ast(file) orelse continue;
+        for ((try tree.list(unit, "nodes")).items) |node| {
+            if (tree.is(node, "ImportDirective")) try pending.append(a, tree.text(node, "absolutePath"));
+        }
+    }
+    // Retain original order and paths owned by the outer scratch arena.
+    var filtered: std.ArrayList(String) = .empty;
+    for (files) |file| if (needed.contains(file)) {
+        try filtered.append(a, file);
+    };
+    return filtered.items;
+}
+
 pub fn compileProject(self: Project, compiler: anytype, overrides: Input.Settings) !Output {
+    return self.compileSelection(compiler, overrides, null);
+}
+
+fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings, target: ?String) !Output {
     const a = compiler.allocator;
     var scratch: std.heap.ArenaAllocator = .init(a);
     defer scratch.deinit();
@@ -326,7 +447,8 @@ pub fn compileProject(self: Project, compiler: anytype, overrides: Input.Setting
             name.* = normalized;
         }
     }
-    var result = try compiler.compileFiles(root, names, settings);
+    const selected = if (target) |name| try selectFiles(scratch.allocator(), compiler, root, names, name, settings) else names;
+    var result = try compiler.compileFiles(root, selected, settings);
     // A project can import a library outside the enumerated source tree.
     // Let solc resolve that import under the explicit project root. A disk
     // callback can observe changing files, so its result is never memoized.
@@ -342,14 +464,14 @@ pub fn compileProject(self: Project, compiler: anytype, overrides: Input.Setting
             options.allow_paths = self.paths.allowed_paths;
             var resolver = @TypeOf(compiler.*).init(a, compiler.io, options);
             defer resolver.deinit();
-            return resolver.compileFiles(root, names, settings);
+            return resolver.compileFiles(root, selected, settings);
         }
     }
     return result;
 }
 
 pub fn compileContract(self: Project, compiler: anytype, name: String, overrides: Input.Settings) !Output {
-    var out = try self.compileProject(compiler, overrides);
+    var out = try self.compileSelection(compiler, overrides, name);
     errdefer out.deinit();
     if (out.hasCompilerErrors()) return out;
     var selected: ?usize = null;
