@@ -128,11 +128,30 @@ theorem exact_exit_coverage (body : List Bool) :
   | nil => rfl
   | cons b rest ih => cases b <;> simp [edges, ih]
 
-theorem immediately_before_return (front suffix : List Bool) :
-    edges (front ++ true :: suffix) = edges front ++ none :: some true :: edges suffix := by
-  induction front with
+theorem edges_append (left right : List Bool) :
+    edges (left ++ right) = edges left ++ edges right := by
+  induction left with
   | nil => rfl
   | cons b rest ih => cases b <;> simp [edges, ih]
+
+/-- Block boundaries, including empty blocks, do not affect the hook stream. -/
+theorem edges_flatten (blocks : List (List Bool)) :
+    (blocks.map edges).flatten = edges blocks.flatten := by
+  induction blocks with
+  | nil => rfl
+  | cons block rest ih => simp only [List.map_cons, List.flatten_cons, edges_append, ih]
+
+/-- Instrumenting blocks separately preserves statement order and inserts
+    exactly one hook per return in the flattened statement model. -/
+theorem instrumented_blocks_spec (blocks : List (List Bool)) :
+    ((blocks.map edges).flatten.filterMap id = blocks.flatten) ∧
+    (blocks.map edges).flatten.count none = blocks.flatten.count true := by
+  rw [edges_flatten]
+  exact ⟨original_order _, exact_exit_coverage _⟩
+
+theorem immediately_before_return (front suffix : List Bool) :
+    edges (front ++ true :: suffix) = edges front ++ none :: some true :: edges suffix := by
+  rw [edges_append, edges]
 
 /- Model response generations independently of serialized keys. An old
    token stays invalid across arbitrarily many intervening replacements. -/
