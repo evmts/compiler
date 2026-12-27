@@ -17,6 +17,25 @@ theorem fresh_ordered (h s i j : Nat) (f : Nat → Nat)
   unfold assigned
   split <;> split <;> omega
 
+/-- After consuming n fresh IDs, a new replacement can start its own
+    snapshot cursor at zero. Its fresh IDs follow all n earlier ones. -/
+theorem staged_ordered (h s t n i j : Nat) (f g : Nat → Nat)
+    (first_start : s ≤ i) (first_end : i < s + n) (second_start : t ≤ j) :
+    assigned h s i f < assigned (h + n) t j g := by
+  have later := fresh (h + n) t j g second_start
+  apply Nat.lt_of_le_of_lt _ later
+  simp only [assigned, ite_eq_right (Nat.not_lt.mpr first_start)]
+  omega
+
+/-- Resuming one allocation after saving its first n fresh IDs gives
+    the same result at every index as allocating in one pass. -/
+theorem assigned_resume (h s n i : Nat) (f : Nat → Nat) :
+    assigned (h + n) (s + n) i (fun j => assigned h s j f) = assigned h s i f := by
+  by_cases hi : i < s + n
+  · exact preserved _ _ _ _ hi
+  unfold assigned
+  split <;> split <;> omega
+
 theorem distinct (h s i j : Nat) (f : Nat → Nat)
     (bounded : ∀ k, k < s → f k ≤ h)
     (unique : ∀ a b, a < b → b < s → f a ≠ f b)
