@@ -1,4 +1,19 @@
-# Comparing the compiler bindings
+# Compiler benchmarks
+
+## Compiler benchmark timing
+
+After building the native binding, run `node bench/run.mjs --json` for the
+compiler suite. It times `compileSources` alone for both compilation cases.
+AST workloads include validation and `sourceUnit()`. The harness checks
+every warmup and sample after the operation returns, outside the timer.
+Both compilation cases must match the uncached reference bytecode.
+These timings exclude checks that older runs included, so rerun both
+revisions with the same harness when comparing performance.
+
+Run `node --test bench/workload.test.mjs` without native dependencies to
+verify the timing boundary and result checks.
+
+## Comparing the compiler bindings
 
 Run the same API calls in one Node process against the historical Rust release
 and the Zig ReleaseSafe package. Install solc 0.8.30 in the SVM cache and
