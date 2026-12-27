@@ -37,6 +37,7 @@ pub fn Compiler(comptime config: Config) type {
         allocator: Allocator,
         io: Io,
         options: Options,
+        generation: if (config.cache_bytes != 0) u32 else void = if (config.cache_bytes != 0) 0 else {},
         cache: if (config.cache_bytes != 0) ?Cache else void = if (config.cache_bytes != 0) null else {},
 
         pub fn init(allocator: Allocator, io: Io, options: Options) Self {
@@ -76,6 +77,14 @@ pub fn Compiler(comptime config: Config) type {
         }
 
         pub fn compileSources(self: *Self, language: Input.Language, sources: []const Input.Source, settings: Input.Settings) !Output {
+            return (try self.compileWithMemo(language, sources, settings, null)).?;
+        }
+
+        /// Retain a previously returned snapshot in the caller's representation.
+        /// Pass only a token produced by this exact instance. A null result
+        /// means that both the full request and response generation match.
+        /// Saturation disables token reuse instead of wrapping to an old ID.
+        pub fn compileWithMemo(self: *Self, language: Input.Language, sources: []const Input.Source, settings: Input.Settings, token: ?u32) !?Output {
             var size = if (settings.json) |json| json.len else @as(usize, 0);
             if (settings.evm_version) |version| size +|= version.len;
             for (settings.remappings) |path| size +|= path.len;
@@ -92,7 +101,10 @@ pub fn Compiler(comptime config: Config) type {
             if (config.cache_bytes != 0 and eligible) {
                 if (self.cache) |cache| {
                     if (std.mem.eql(u8, cache.request, request)) {
+                        const id = if (self.generation < std.math.maxInt(u32)) self.generation else null;
+                        if (id != null and token == id) return null;
                         var out = try Output.parse(a, cache.response);
+                        out.memo_token = id;
                         out.cache_hit = true;
                         return out;
                     }
@@ -101,12 +113,14 @@ pub fn Compiler(comptime config: Config) type {
             const response = try config.backend.run(a, self.io, self.options, language, request, config.max_output_bytes);
             defer if (!retained) a.free(response);
             if (response.len > config.max_output_bytes) return error.StreamTooLong;
-            const out = try Output.parse(a, response);
+            var out = try Output.parse(a, response);
             if (config.cache_bytes != 0 and eligible and !out.hasCompilerErrors() and
                 request.len <= config.cache_bytes and response.len <= config.cache_bytes - request.len)
             {
                 self.clearCache();
                 self.cache = .{ .request = request, .response = response };
+                self.generation +|= 1;
+                if (self.generation < std.math.maxInt(u32)) out.memo_token = self.generation;
                 retained = true;
             }
             return out;
@@ -190,4 +204,95 @@ test "budget and filesystem import bypass" {
         defer ambient.deinit();
         try t.expect(!ambient.cache_hit);
     }
+}
+
+test "caller memo requires the exact request, a live generation and a stable backend" {
+    const t = std.testing;
+    var c = Compiler(.{ .backend = TestBackend }).init(t.allocator, t.io, .{});
+    defer c.deinit();
+    const sources = [_]Input.Source{.{ .path = "A.sol", .content = "a" }};
+    var first = try c.compileSources(.solidity, &sources, .{});
+    defer first.deinit();
+    const token = first.memo_token.?;
+    try t.expect(try c.compileWithMemo(.solidity, &sources, .{}, token) == null);
+    var changed = (try c.compileWithMemo(.solidity, &sources, .{ .via_ir = true }, token)).?;
+    defer changed.deinit();
+    try t.expect(changed.memo_token != token);
+    var again = (try c.compileWithMemo(.solidity, &sources, .{}, token)).?;
+    defer again.deinit();
+    try t.expect(again.memo_token != token);
+    var stale = (try c.compileWithMemo(.solidity, &sources, .{}, token)).?;
+    defer stale.deinit();
+    try t.expect(stale.cache_hit);
+    try t.expectEqual(again.memo_token, stale.memo_token);
+    c.clearCache();
+    c.generation = std.math.maxInt(u32) - 1;
+    for (0..2) |_| {
+        var saturated = (try c.compileWithMemo(.solidity, &sources, .{}, token)).?;
+        defer saturated.deinit();
+        try t.expect(saturated.memo_token == null);
+    }
+    var bypass = (try c.compileWithMemo(.vyper, &sources, .{}, token)).?;
+    defer bypass.deinit();
+    try t.expect(bypass.memo_token == null);
+}
+
+test "fuzz memo after clear, stale caller handles, malformed results and overflow" {
+    try std.testing.fuzz({}, struct {
+        fn run(_: void, smith: *std.testing.Smith) !void {
+            const t = std.testing;
+            var bytes: [24]u8 = undefined;
+            const len = smith.sliceWithHash(&bytes, 0x1d53);
+            var arena: std.heap.ArenaAllocator = .init(t.allocator);
+            defer arena.deinit();
+            var c = Compiler(.{ .backend = TestBackend }).init(arena.allocator(), t.io, .{});
+            defer c.deinit();
+            var entry: ?u8 = null;
+            var held: ?u32 = null;
+            var held_key: ?u8 = null;
+            var current = false;
+            for (bytes[0..len]) |op| {
+                switch (op & 15) {
+                    0 => {
+                        c.clearCache();
+                        entry = null;
+                        current = false;
+                    },
+                    1 => try t.expectError(error.InvalidOutput, c.compileSource(.solidity, "bad-response", .{})),
+                    2 => {
+                        c.clearCache();
+                        c.generation = std.math.maxInt(u32) - 1;
+                        entry = null;
+                        current = false;
+                    },
+                    else => {
+                        const key = op & 7;
+                        const lang: Input.Language = if (op & 16 != 0) .vyper else .solidity;
+                        const source: Input.Source = .{
+                            .path = if (key & 1 != 0) "A.sol" else "B.sol",
+                            .content = if (key & 2 != 0) "b" else "a",
+                        };
+                        const settings: Input.Settings = .{ .evm_version = if (key & 4 != 0) "london" else null };
+                        const same = lang == .solidity and entry == key;
+                        const result = try c.compileWithMemo(lang, &.{source}, settings, held);
+                        try t.expectEqual(same and current and held != null, result == null);
+                        if (result) |value| {
+                            var out = value;
+                            defer out.deinit();
+                            try t.expectEqual(same, out.cache_hit);
+                            if (!same and lang == .solidity) {
+                                entry = key;
+                                current = false;
+                            }
+                            if (op & 32 == 0 and out.memo_token != null) {
+                                held_key = key;
+                                held = out.memo_token;
+                                current = true;
+                            }
+                        } else try t.expectEqual(held_key.?, key);
+                    },
+                }
+            }
+        }
+    }.run, .{ .corpus = &.{ "\x03\x03\x02\x03", "\x08\x09\x08\x00\x08", "\x04\x24\x14\x04" } });
 }

@@ -68,6 +68,16 @@ const b = out.contract("B.sol", "B") orelse return error.MissingContract;
   bound serialized data. Use OS process isolation and resource limits when
   compiling untrusted inputs.
 
+### Retaining a decoded snapshot
+
+Call `compileWithMemo(language, sources, settings, token)` with the
+`memo_token` from a previous result of this compiler. Pass null if you
+have no snapshot. A null result means the caller can reuse the retained
+snapshot. A new result owns all its data. The compiler checks exact request
+bytes and a per-instance generation. Switching instances requires discarding
+the token. Generation saturation disables reuse. JS callers get separate
+wrappers with detached values whenever they read a mutable field.
+
 ## Migration and verification
 
 Use `zig build node` for the Node-API module and JavaScript classes under
@@ -90,6 +100,7 @@ zig build test integration --summary all
 zig build test -Dfilter="fuzz bytecode" --fuzz=10000
 zig build test -Dfilter="fuzz standard JSON" --fuzz=10000
 zig build test -Dfilter="fuzz control flow" --fuzz=10000
+zig build test -Dfilter="fuzz memo" --fuzz=10000
 bash scripts/verify.sh
 ```
 

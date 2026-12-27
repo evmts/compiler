@@ -10,6 +10,9 @@ const env = () => ({ home: homedir(), path: process.env.PATH ?? '' })
 const tools = create(JSON.stringify(env()))
 const svm = () => join(homedir(), '.svm')
 const clone = structuredClone
+// Only module-private state may share subtrees. All values exposed by a
+// getter or snapshot cross a copy boundary, including byte arrays.
+const internal = Symbol('private snapshot')
 const present = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v != null))
 const map = (obj, f) => Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, f(v, k)]))
 const mixed = 'compileSources does not support mixing inline source strings with AST entries in the same call.'
@@ -109,6 +112,7 @@ function open(opts, project) {
 }
 
 class Compiler {
+	#memo
 	#options
 	#project
 	#session
@@ -157,8 +161,22 @@ class Compiler {
 			? open(options, this.#project)
 			: this.#session
 		const language = req.language ?? options.language ?? 'solidity'
-		const response = call(session, { ...req, settings: settings(options, language), no_artifacts: options.noArtifacts })
-		return new CompileOutput(response, { ...options, language, select: req.op === 'contract' ? req.target : undefined })
+		const canReuse = session === this.#session && req.op === 'compile'
+		const memo = canReuse ? this.#memo : undefined
+		const response = call(session, {
+			...req,
+			settings: settings(options, language),
+			no_artifacts: options.noArtifacts,
+			token: memo?.token,
+		})
+		if (response === null) return new CompileOutput(memo.output, internal)
+		const output = new CompileOutput(response, {
+			...options,
+			language,
+			select: req.op === 'contract' ? req.target : undefined,
+		})
+		if (canReuse && response.token != null) this.#memo = { token: response.token, output }
+		return output
 	}
 	compileSource(target, opts) {
 		const language = opts?.language ?? this.#options.language ?? 'solidity'
@@ -203,6 +221,7 @@ class Compiler {
 }
 
 class Ast {
+	#compiled
 	#options
 	#session
 	#unit
@@ -223,6 +242,7 @@ class Ast {
 			ast: op === 'parse' ? undefined : JSON.stringify(this.#unit),
 			...request,
 		})
+		this.#compiled = undefined
 		this.#unit = unit
 		return this
 	}
@@ -245,11 +265,33 @@ class Ast {
 	exposeInternalFunctions(opts) {
 		return this.#edit('functions', {}, opts)
 	}
+	#build() {
+		if (!this.#unit) throw new Error('Ast has no target AST. Call from_source first.')
+		if (!this.#compiled) {
+			const path = '__VIRTUAL__.sol'
+			const response = call(this.#session, {
+				op: 'compile',
+				language: 'solidity_ast',
+				settings: settings(this.#options, 'solidity'),
+				sources: [{ path, content: JSON.stringify(this.#unit) }],
+			})
+			// Retain the unmodified source unit before JS artifact normalization.
+			const ast = response.raw.sources?.[path]?.ast
+			const unit = ast ? clone(ast) : undefined
+			const output = new CompileOutput(response, this.#options)
+			if (output.hasCompilerErrors()) return { output }
+			this.#compiled = { output, unit }
+		}
+		return this.#compiled
+	}
 	validate() {
-		return this.#edit('validate', {})
+		const { unit, output } = this.#build()
+		if (!unit) throw new Error('Analysis of the AST failed: ' + (output.errors?.[0]?.message ?? 'missing AST output'))
+		this.#unit = unit
+		return this
 	}
 	compile() {
-		return new Compiler(this.#options).compileSource(this.sourceUnit())
+		return new CompileOutput(this.#build().output, internal)
 	}
 	sourceUnit() {
 		if (!this.#unit) throw new Error('Ast has no target unit. Call from_source first.')
@@ -259,7 +301,7 @@ class Ast {
 
 function bytecode(value) {
 	if (value == null) return
-	if (value instanceof Uint8Array) value = Buffer.from(value).toString('hex')
+	if (value instanceof Uint8Array) return { hex: '0x' + Buffer.from(value).toString('hex'), bytes: Array.from(value) }
 	const hex = call(tools, { op: 'hex', target: value })
 	return { hex, bytes: Array.from(Buffer.from(hex.slice(2), 'hex')) }
 }
@@ -308,22 +350,22 @@ function snapshot(name, value, sourcePath, sourceId, project) {
 
 class Contract {
 	#state
-	constructor(state) {
+	constructor(state, owner) {
 		if (typeof state?.name !== 'string') throw new TypeError('A contract name is required.')
-		this.#state = clone(present(state))
+		this.#state = owner === internal ? present(state) : clone(present(state))
 	}
 	static fromSolcContractOutput(name, value) {
 		return new Contract(snapshot(name, typeof value === 'string' ? JSON.parse(value) : value))
 	}
 	withAddress(address) {
 		if (contractLogging === 'info') console.log('setting contract address')
-		return new Contract({ ...this.#state, address })
+		return new Contract({ ...this.#state, address }, internal)
 	}
 	withCreationBytecode(value) {
-		return new Contract({ ...this.#state, creationBytecode: bytecode(value) })
+		return new Contract({ ...this.#state, creationBytecode: bytecode(value) }, internal)
 	}
 	withDeployedBytecode(value) {
-		return new Contract({ ...this.#state, deployedBytecode: bytecode(value) })
+		return new Contract({ ...this.#state, deployedBytecode: bytecode(value) }, internal)
 	}
 	toJson() {
 		return clone(this.#state)
@@ -353,7 +395,12 @@ class Contract {
 		]) {
 			Object.defineProperty(Contract.prototype, key, {
 				get() {
-					return clone(this.#state[key] ?? null)
+					const field = this.#state[key]
+					if (field == null) return null
+					if ((key === 'creationBytecode' || key === 'deployedBytecode') && field.bytes) {
+						return { hex: field.hex, bytes: field.bytes.slice() }
+					}
+					return typeof field === 'object' ? clone(field) : field
 				},
 			})
 		}
@@ -362,8 +409,8 @@ class Contract {
 
 class SourceArtifacts {
 	#data
-	constructor(data = {}) {
-		this.#data = data
+	constructor(data = {}, owner) {
+		this.#data = owner === internal ? data : clone(data)
 	}
 	get sourcePath() {
 		return this.#data.sourcePath ?? null
@@ -378,7 +425,7 @@ class SourceArtifacts {
 		return this.#data.ast ? new Ast({ solcVersion: this.solcVersion }).fromSource(this.#data.ast) : undefined
 	}
 	get contracts() {
-		return map(this.#data.contracts ?? {}, (state) => new Contract(state))
+		return map(this.#data.contracts ?? {}, (state) => new Contract(state, internal))
 	}
 	toJson() {
 		return clone(this.#data)
@@ -391,6 +438,12 @@ function normalizeNodes(node) {
 	for (const child of node.nodes) normalizeNodes(child)
 }
 
+const abiKinds = ['constructor', 'fallback', 'receive', 'function', 'event', 'error']
+function byAbiKind(a, b) {
+	const order = abiKinds.indexOf(a.type) - abiKinds.indexOf(b.type)
+	return order || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+}
+
 function diagnostic({ type, errorCode, ...rest }) {
 	return present({ ...rest, errorType: type, errorCode: errorCode == null ? undefined : Number(errorCode) })
 }
@@ -399,7 +452,14 @@ class CompileOutput {
 	#raw
 	#artifacts
 	#diagnostics
-	constructor({ raw = {}, selected, cacheHit, project, virtual, language } = {}, opts = {}) {
+	constructor(response = {}, opts = {}) {
+		if (opts === internal) {
+			this.#raw = response.#raw
+			this.#artifacts = response.#artifacts
+			this.#diagnostics = response.#diagnostics
+			return
+		}
+		const { raw = {}, selected, cacheHit, project, virtual, language } = response
 		const vyper = (language ?? opts.language) === 'vyper'
 		this.#diagnostics = (raw.errors ?? []).map(diagnostic)
 		raw.sources ??= {}
@@ -428,8 +488,8 @@ class CompileOutput {
 				const deployed = item.evm?.deployedBytecode
 				if (deployed?.immutableReferences && !Object.keys(deployed.immutableReferences).length)
 					delete deployed.immutableReferences
+				item.abi?.sort(byAbiKind)
 				if (vyper) {
-					item.abi?.sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''))
 					for (const code of [item.evm?.bytecode, deployed]) {
 						if (code?.object) {
 							code.object = code.object.replace(/^0x/, '')
@@ -463,11 +523,11 @@ class CompileOutput {
 		return clone(this.#raw)
 	}
 	get artifacts() {
-		return map(this.#artifacts, (data) => new SourceArtifacts(data))
+		return map(this.#artifacts, (data) => new SourceArtifacts(data, internal))
 	}
 	get artifact() {
 		const sources = Object.values(this.#artifacts)
-		return sources.length === 1 ? new SourceArtifacts(sources[0]) : undefined
+		return sources.length === 1 ? new SourceArtifacts(sources[0], internal) : undefined
 	}
 	get errors() {
 		return this.hasCompilerErrors() ? this.diagnostics : undefined

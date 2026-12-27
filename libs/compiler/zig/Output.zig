@@ -12,6 +12,9 @@ raw: Value,
 diagnostics: []const Diagnostic,
 contracts: []const Contract,
 cache_hit: bool = false,
+/// Opaque identity of an admitted response within this compiler lifetime.
+/// Consumers can use it for compileWithMemo to avoid decoding a second copy.
+memo_token: ?u32 = null,
 
 pub const Diagnostic = struct {
     pub const Severity = enum { info, warning, @"error" };

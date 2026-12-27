@@ -133,3 +133,42 @@ theorem immediately_before_return (front suffix : List Bool) :
   induction front with
   | nil => rfl
   | cons b rest ih => cases b <;> simp [edges, ih]
+
+/- Model response generations independently of serialized keys. An old
+   token stays invalid across arbitrarily many intervening replacements. -/
+namespace Generation
+
+def step (limit g : Nat) := min limit (g + 1)
+def accepts (limit g token : Nat) : Prop := g < limit ∧ token = g
+
+theorem replacement_invalidates (limit g token : Nat) (live : accepts limit g token) :
+    ¬ accepts limit (step limit g) token := by
+  unfold accepts at *
+  unfold step
+  omega
+
+theorem saturation_disables (limit token : Nat) :
+    ¬ accepts limit (step limit limit) token := by
+  unfold accepts step
+  omega
+
+def advance (limit current : Nat) : Nat → Nat
+  | 0 => current
+  | n+1 => step limit (advance limit current n)
+
+theorem stale_never_revives (limit token current : Nat) (later : token < current)
+    (bound : current ≤ limit) (steps : Nat) :
+    ¬ accepts limit (advance limit current steps) token := by
+  have monotone : ∀ n, current ≤ advance limit current n := by
+    intro n
+    induction n with
+    | zero => exact Nat.le_refl _
+    | succ n ih =>
+      rw [advance]
+      unfold step
+      omega
+  have := monotone steps
+  unfold accepts
+  omega
+
+end Generation

@@ -119,6 +119,7 @@ const Request = struct {
     @"inline": bool = false,
     override: bool = false,
     no_artifacts: bool = false,
+    token: ?u32 = null,
     fragment_ast: bool = false,
     name: ?String = null,
     strategy: tevm.Ast.Strategy = .safe,
@@ -208,7 +209,8 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
             }
             if (req.op == .files) sources = try loadFiles(a, compiler.io, req, &language);
             var out = switch (req.op) {
-                .compile, .files => try compiler.compileSources(language, sources, req.settings),
+                .compile => (try compiler.compileWithMemo(language, sources, req.settings, if (use_virtual) null else req.token)) orelse return "null",
+                .files => try compiler.compileSources(language, sources, req.settings),
                 .project => try (s.project orelse return error.MissingProject).compileProject(compiler, req.settings),
                 .contract => try (s.project orelse return error.MissingProject).compileContract(compiler, req.target, req.settings),
                 else => unreachable,
@@ -222,6 +224,7 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
             }
             return encode(a, .{
                 .raw = out.raw,
+                .token = if (req.op == .compile and !use_virtual and s.init_options.cache) out.memo_token else null,
                 .project = use_virtual or req.op == .project or req.op == .contract,
                 .virtual = virtual,
                 .language = @tagName(language),

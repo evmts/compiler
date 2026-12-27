@@ -88,9 +88,9 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
 - `libs/compiler/src/lib.rs` 340f205bef716da27cfda9e0dbde9a08c6b7f50e1549e3ca6f3d0b5f58f26231
 - `libs/compiler/zig/Ast.zig` 5d84f3e2793e37d8d317f46ad6818867874f48493a4bb84698ba6209b6aba263
 - `libs/compiler/zig/Bytecode.zig` 042ad93fa5bff6ab66eb953bc7b5b729c1a63b966d37b2e5fcf9fd29ed1cddd1
-- `libs/compiler/zig/Compiler.zig` 64279d154683637ccd8ca744270263ec3c3e2926677370e86ae370432399ba1c
+- `libs/compiler/zig/Compiler.zig` 3eb7800b1953dcfe04f2a5eb1089693600d89fcae9681a9342a19426dbae5fa7
 - `libs/compiler/zig/Input.zig` fafec073a9d08eb838533099f38980419434126b58382013330f9f6c9816d0e0
-- `libs/compiler/zig/Output.zig` 500454afc40c88c2464d8546015c14191ca365812fa17fc4b3654c3a81646659
+- `libs/compiler/zig/Output.zig` 1b8531f63102ede72f70135a47ff557c8f225ff6144548dd0482a71518187148
 - `libs/compiler/zig/Process.zig` e291347c13a7a8b6a5134ed745dc29782637e0f02221752b892ebfc81bcfbf40
 - `libs/compiler/zig/Project.zig` 17d9b830b3a7c0b8caa9be05baa8ebf6de404d45575147ed0738b14230c8f7f2
 - `libs/compiler/zig/Solc.zig` d353516d9677f6bbca3344e872cb0f99bcee5a1ef623c99878e7b594b9e32ec5
@@ -99,6 +99,6 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
 - `libs/compiler/zig/ast/tree.zig` c10fc8c1d8ecdb1edb4323fc1b1219d2e4b2464e26443b17962102ff46def28d
 - `libs/compiler/zig/example.zig` bc9c5da9eccc0e056023c699a7c16a49920d28718804dc4f97cb6d0c343c9eb6
 - `libs/compiler/zig/integration.zig` 16293397ae1098a99d34b880d9886526cfd4c0c0107f1c45b5712e5291bc7442
-- `libs/compiler/zig/napi.zig` 58d3e766aced6c0499450e48458b4c058842733ce2c37a411fa4bed8c1fbe6a8
+- `libs/compiler/zig/napi.zig` 479776b225147ee4dbfc94cc17404b5aa0844a0d047dd6112ee36e3d8ccf1004
 - `libs/compiler/zig/probe.zig` c627bd9c0589123ea32753fcfb55b55e37b97b168174671ee6450d26c5ed12e9
 - `libs/compiler/zig/root.zig` 72a111095df76766d701cfc08a5237db92c2f223d2cf6cabe1c3b3f92b4462d7
