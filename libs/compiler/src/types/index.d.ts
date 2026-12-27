@@ -106,8 +106,8 @@ export declare class Compiler {
    */
   compileSource(target: string | object, options?: CompilerConfigOptions | undefined): CompileOutput<true, undefined> | CompileOutput<false, undefined>
   /**
-   * Compile a keyed map of sources or AST entries. Entries must share a language
-   * unless overridden via the provided compiler options.
+   * Compile a keyed map of sources or AST entries. Infer the language from the keys
+   * unless overridden on this call. The constructor language applies to compileSource.
    */
   compileSources<TSources extends Record<string, string | object> = Record<string, string | object>>(sources: TSources, options?: CompilerConfigOptions | undefined): CompileOutput<true, Extract<keyof TSources, string>[]> | CompileOutput<false, Extract<keyof TSources, string>[]>
   /**

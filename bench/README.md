@@ -72,3 +72,50 @@ digest and disk lookup. Timings varied with load between runs. Compare the
 two implementations within each paired run.
 
 For native Zig library measurements, see the [probe instructions](../libs/compiler/zig/README.md#migration-and-verification).
+
+## Process launch in a large Node host
+
+After building the release oracle and production binding, run
+`node bench/launch.mjs > launch.json` in an isolated environment with at
+least 1 GiB of free memory. The benchmark retains 0, 128, 512 and 768 MiB
+of touched pages in the calling process. Each step alternates both bindings
+for 40 measured calls after three warmups, checks identical solc 0.8.30
+diagnostics and reports raw nanoseconds and p50, p95 and p99 milliseconds.
+Use `--smoke` for a lighter check that retains at most 16 MiB. Compilation
+uses invalid Solidity with caching disabled to keep the workload focused
+on launching solc and handling its response. The Linux Node binding uses
+`posix_spawn` for absolute executable paths with inherited working directory
+to avoid copying the host's page tables.
+
+## Linux x86-64 on Cloudflare
+
+[Binding measurements](results/cloudflare-linux-x64-paired.json) and
+[process launch samples](results/cloudflare-linux-x64-launch.json) from
+one 4-vCPU AMD EPYC sandbox with Node 24.22.2, solc 0.8.30, Zig 0.17.1
+ReleaseSafe and the release Rust oracle. Times are milliseconds.
+
+| Workload | Rust p50 | Rust p95 | Zig p50 | Zig p95 |
+| --- | ---: | ---: | ---: | ---: |
+| pair uncached | 20.534 | 23.957 | 19.793 | 21.446 |
+| pair warm | 4.112 | 4.908 | 0.316 | 0.478 |
+| 20 sources uncached | 51.910 | 60.981 | 46.046 | 53.897 |
+| 20 sources warm | 10.813 | 13.086 | 0.598 | 0.999 |
+| optimized uncached | 70.731 | 78.290 | 70.363 | 79.161 |
+| optimized warm | 3.471 | 4.305 | 0.245 | 0.363 |
+| diagnostics | 5.098 | 6.062 | 5.125 | 6.005 |
+| Yul | 4.764 | 5.586 | 4.786 | 5.888 |
+| AST import | 8.717 | 9.602 | 8.084 | 9.195 |
+| stitch and validate | 21.918 | 24.900 | 21.320 | 25.421 |
+| edges and validate | 24.695 | 26.771 | 17.735 | 19.467 |
+| repeat validated compile | 0.366 | 0.549 | 0.018 | 0.064 |
+| immutable bytecode 4KiB | 0.264 | 0.388 | 0.099 | 0.230 |
+
+At 768 MiB of additional resident memory, median diagnostic latency was
+5.27 ms for Rust and 5.36 ms for Zig. The
+[earlier Linux comparison](results/cloudflare-linux-x64-baseline.json)
+used the previous fork-based launcher on the code at `d962103`. The
+diagnostic workload came after several larger builds and took 49.91 ms
+for Zig and 4.81 ms for Rust. The later run used the Linux launcher and
+the same workload order. Load varies between sandboxes, so compare each
+binding with its paired reference within a run. Small differences on
+uncached compiles can fall within ordinary timing variation.

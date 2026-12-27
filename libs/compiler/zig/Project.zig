@@ -319,16 +319,23 @@ pub fn sourceFiles(self: Project, a: Allocator, io: Io, language: Input.Language
             else => return err,
         };
         defer dir.close(io);
+        // A configured source root can itself be a symlink. Compare ignore
+        // rules on physical paths but keep logical import names unchanged.
+        const physical = if (self.ignored_paths.len != 0) try Dir.cwd().realPathFileAlloc(io, root, a) else null;
+        defer if (physical) |resolved| a.free(resolved);
+        if (physical) |resolved| {
+            if (self.ignoredPath(resolved)) continue;
+        }
         var walker = try dir.walkSelectively(a);
         defer walker.deinit();
         while (try walker.next(io)) |item| {
+            if (physical) |resolved| {
+                const file = try path.join(a, &.{ resolved, item.path });
+                defer a.free(file);
+                if (self.ignoredPath(file)) continue;
+            }
             if (item.kind == .directory) {
                 if (item.basename[0] == '.' or std.mem.eql(u8, item.basename, "node_modules")) continue;
-                if (self.ignored_paths.len != 0) {
-                    const name = try path.join(a, &.{ root, item.path });
-                    defer a.free(name);
-                    if (self.ignoredPath(name)) continue;
-                }
                 try walker.enter(io, item);
             } else if (item.kind == .file) {
                 const lang = Input.Language.fromPath(item.path) catch continue;
@@ -411,10 +418,20 @@ pub fn checkVersion(self: Project, allocator: Allocator, io: Io, options: Option
     if (!std.mem.eql(u8, expected, actual)) return error.CompilerVersionMismatch;
 }
 
+/// Share the project root and search order during discovery and compilation.
+/// Include slices are owned by the scratch arena for one request.
+pub fn resolverOptions(self: Project, a: Allocator, base: Options) !Options {
+    var options = base;
+    options.base_path = self.paths.root;
+    options.include_paths = try std.mem.concat(a, String, &.{ self.paths.include_paths, self.paths.libraries });
+    options.allow_paths = self.paths.allowed_paths;
+    return options;
+}
+
 // Ask solc for the import graph without type-checking unrelated contracts.
 // The discovery compiler owns a separate cache, so it cannot evict a prior
 // successful build of the selected closure.
-fn selectFiles(a: Allocator, compiler: anytype, root: Dir, files: []const String, name: String, settings: Input.Settings) ![]const String {
+fn selectFiles(self: Project, a: Allocator, compiler: anytype, root: Dir, files: []const String, name: String, settings: Input.Settings) ![]const String {
     if (files.len == 0) return error.ContractNotFound;
     const tree = @import("ast/tree.zig");
     var options = compiler.options;
@@ -431,7 +448,20 @@ fn selectFiles(a: Allocator, compiler: anytype, root: Dir, files: []const String
     const parse: Input.Settings = .{ .parse_only = true, .remappings = mappings };
     var units = try parser.compileFiles(root, files, parse);
     defer units.deinit();
-    if (units.hasCompilerErrors()) {
+    // Some older compilers resolve imports even during discovery.
+    // Retry with the project search paths before excluding broken files.
+    if (options.base_path == null) {
+        for (units.diagnostics) |d| {
+            if (d.missingImport() == null) continue;
+            parser.options = try self.resolverOptions(a, options);
+            var resolved = try parser.compileFiles(root, files, parse);
+            std.mem.swap(Output, &units, &resolved);
+            resolved.deinit();
+            break;
+        }
+    }
+    const excluded_broken = units.hasCompilerErrors();
+    if (excluded_broken) {
         // Exclude files with parser errors on the discovery pass. If no
         // declaration can be found, preserve the original diagnostics.
         var broken: std.StringHashMapUnmanaged(void) = .empty;
@@ -459,7 +489,7 @@ fn selectFiles(a: Allocator, compiler: anytype, root: Dir, files: []const String
         if (selected != null) return error.AmbiguousContract;
         selected = file;
     }
-    const entry = selected orelse return error.ContractNotFound;
+    const entry = selected orelse return if (excluded_broken) files else error.ContractNotFound;
     var pending: std.ArrayList(String) = .empty;
     var needed: std.StringHashMapUnmanaged(void) = .empty;
     try pending.append(a, entry);
@@ -497,34 +527,57 @@ pub fn sourceName(self: Project, scratch: Allocator, file: String) !String {
     return normalized;
 }
 
+/// Settings keyed by a filename use the same source identity as solc input.
+/// The JSON object and any rewritten keys live in the caller's scratch arena.
+/// Do not silently drop entries when two spellings address the same file.
+pub fn fileSettings(self: Project, scratch: Allocator, settings: Input.Settings) !Input.Settings {
+    if (settings.json == null) return settings;
+    var obj = try settings.standardObject(scratch);
+    var changed = false;
+    for ([_]String{ "libraries", "outputSelection", "modelChecker" }) |key| {
+        const value = obj.object.getPtr(key) orelse continue;
+        if (value.* != .object) continue;
+        const files = if (std.mem.eql(u8, key, "modelChecker"))
+            value.object.getPtr("contracts") orelse continue
+        else
+            value;
+        if (files.* != .object) continue;
+        var mapped: std.json.Value = .{ .object = .empty };
+        for (files.object.keys(), files.object.values()) |name, entry| {
+            const logical = if (path.isAbsolute(name)) try self.sourceName(scratch, name) else name;
+            if (mapped.object.contains(logical)) return error.DuplicateSourcePath;
+            try mapped.object.put(scratch, logical, entry);
+            if (!std.mem.eql(u8, logical, name)) changed = true;
+        }
+        files.* = mapped;
+    }
+    if (!changed) return settings;
+    return .{ .json = try std.json.Stringify.valueAlloc(scratch, obj, .{}) };
+}
+
 fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings, target: ?String) !Output {
     const a = compiler.allocator;
     var scratch: std.heap.ArenaAllocator = .init(a);
     defer scratch.deinit();
     const files = try self.sourceFiles(scratch.allocator(), compiler.io, .solidity);
     try self.checkVersion(a, compiler.io, compiler.options);
-    const settings = try self.buildSettings(scratch.allocator(), overrides);
+    const settings = try self.fileSettings(scratch.allocator(), try self.buildSettings(scratch.allocator(), overrides));
     // Use one logical source name for both "./B.sol" and "src/B.sol"
     // inside src/A.sol. Never change process cwd to resolve project files.
     const root = try Dir.openDirAbsolute(compiler.io, self.paths.root, .{});
     defer root.close(compiler.io);
     const names = try scratch.allocator().alloc(String, files.len);
     for (names, files) |*name, file| name.* = try self.sourceName(scratch.allocator(), file);
-    const selected = if (target) |name| try selectFiles(scratch.allocator(), compiler, root, names, name, settings) else names;
+    const selected = if (target) |name| try self.selectFiles(scratch.allocator(), compiler, root, names, name, settings) else names;
     var result = try compiler.compileFiles(root, selected, settings);
     // A project can import a library outside the enumerated source tree.
     // Let solc resolve that import under the explicit project root. A disk
     // callback can observe changing files, so its result is never memoized.
     if (compiler.options.base_path == null) {
         for (result.diagnostics) |diagnostic| {
-            if (diagnostic.error_code != 6275) continue;
+            if (diagnostic.missingImport() == null) continue;
             result.deinit();
-            var options = compiler.options;
-            options.base_path = self.paths.root;
-            options.include_paths = try std.mem.concat(scratch.allocator(), String, &.{
-                self.paths.include_paths, self.paths.libraries,
-            });
-            options.allow_paths = self.paths.allowed_paths;
+            const options = try self.resolverOptions(scratch.allocator(), compiler.options);
             var resolver = @TypeOf(compiler.*).init(a, compiler.io, options);
             defer resolver.deinit();
             return resolver.compileFiles(root, selected, settings);

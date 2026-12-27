@@ -9,6 +9,13 @@ const Io = std.Io;
 
 pub const Options = Process.Options;
 
+fn relativeImport(name: String) bool {
+    if (name.len == 0 or std.fs.path.isAbsolute(name) or std.mem.findScalar(u8, name, 0) != null) return false;
+    var parts = std.mem.tokenizeAny(u8, name, "/\\");
+    while (parts.next()) |part| if (std.mem.eql(u8, part, "..")) return false;
+    return true;
+}
+
 pub const Config = struct {
     /// Backend.run has the signature of Process.run. Custom backends must
     /// return an allocator-owned standard JSON response.
@@ -99,6 +106,59 @@ pub fn Compiler(comptime config: Config) type {
         /// means that both the full request and response generation match.
         /// Saturation disables token reuse instead of wrapping to an old ID.
         pub fn compileWithMemo(self: *Self, language: Input.Language, sources: []const Input.Source, settings: Input.Settings, token: ?u32) !?Output {
+            if (config.backend == Process and language == .solidity and self.options.base_path != null and
+                self.options.include_paths.len != 0 and !self.options.supportsIncludePaths())
+            {
+                return try self.compileLegacyImports(sources, settings);
+            }
+            return self.compileOnce(language, sources, settings, token);
+        }
+
+        // Before --include-path, solc can still report the logical source
+        // names after applying remappings. Supply only the missing dependency
+        // closure, in batches, keeping disk input out of both caches.
+        fn compileLegacyImports(self: *Self, initial: []const Input.Source, settings: Input.Settings) !Output {
+            var scratch = std.heap.ArenaAllocator.init(self.allocator);
+            defer scratch.deinit();
+            const a = scratch.allocator();
+            var sources: std.ArrayList(Input.Source) = .empty;
+            try sources.appendSlice(a, initial);
+            var seen: std.StringHashMapUnmanaged(void) = .empty;
+            var remaining: usize = config.max_input_bytes;
+            for (initial) |source| {
+                try seen.put(a, source.path, {});
+                remaining -|= source.content.len;
+            }
+            while (true) {
+                var result = (try self.compileOnce(.solidity, sources.items, settings, null)).?;
+                errdefer result.deinit();
+                const old_count = sources.items.len;
+                for (result.diagnostics) |diagnostic| {
+                    const name = diagnostic.missingImport() orelse continue;
+                    if (seen.contains(name) or !relativeImport(name)) continue;
+                    const owned = try a.dupe(u8, name);
+                    try seen.put(a, owned, {});
+                    var content: ?String = null;
+                    for (self.options.include_paths) |root| {
+                        const file = try std.fs.path.join(a, &.{ root, owned });
+                        const bytes = std.Io.Dir.cwd().readFileAlloc(self.io, file, a, .limited(remaining)) catch |err| switch (err) {
+                            error.FileNotFound, error.NotDir => continue,
+                            else => return err,
+                        };
+                        if (content != null) return error.AmbiguousImport;
+                        content = bytes;
+                    }
+                    if (content) |bytes| {
+                        try sources.append(a, .{ .path = owned, .content = bytes });
+                        remaining -= bytes.len;
+                    }
+                }
+                if (sources.items.len == old_count) return result;
+                result.deinit();
+            }
+        }
+
+        fn compileOnce(self: *Self, language: Input.Language, sources: []const Input.Source, settings: Input.Settings, token: ?u32) !?Output {
             var size = if (settings.json) |json| json.len else @as(usize, 0);
             if (settings.evm_version) |version| size +|= version.len;
             for (settings.remappings) |path| size +|= path.len;

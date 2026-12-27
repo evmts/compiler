@@ -45,7 +45,9 @@ const b = out.contract("B.sol", "B") orelse return error.MissingContract;
   Pass `.solidity_ast` with a serialized source unit to compile an AST.
 - The default solc invocation disables filesystem imports. For older solc
   releases that reject the flag, the bridge retries with a private, empty
-  base directory and removes it after the process exits. Supply the whole
+  working directory and removes it after the process exits. For versions before
+  0.8.8 with explicit search paths, the bridge supplies missing imports
+  from the configured directories as standard JSON sources. Supply the whole
   graph as a source map or explicitly opt in with `base_path` and optional
   `include_paths`. Vyper uses its own import rules. A directory argument
   does not sandbox filesystem access. Treat paths and executables as trusted.

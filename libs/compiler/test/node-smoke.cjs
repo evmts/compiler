@@ -619,3 +619,208 @@ test('file overrides, mixed import spellings and symlinked ignore paths retain p
 		assert.equal(compiler.compileProject().hasCompilerErrors(), false)
 	}
 })
+
+test('parenthesized selectors distinguish named functions from Solidity special declarations', () => {
+	const a = new Ast().fromSource(
+		'contract A { constructor() {} receive() external payable {} fallback() external {} ' +
+			'function Fallback() external {} function Constructor() public {} function Receive() external {} }',
+	)
+	for (const selector of ['Constructor()', 'Receive()', 'Fallback()'])
+		a.injectShadowAtEdges(selector, { before: 'require(false);' })
+	const fns = a
+		.validate()
+		.sourceUnit()
+		.nodes.find((x) => x.name === 'A').nodes
+	assert.deepEqual(
+		fns.map((f) => f.body.statements.length),
+		[0, 0, 0, 1, 1, 1],
+	)
+})
+
+test('compiler diagnostics use the same file identity as project artifacts', (t) => {
+	const root = workspace(t)
+	const file = join(root, 'A.sol')
+	writeFileSync(file, 'contract A {}')
+	const c = Compiler.fromFoundryRoot(root)
+	const ok = c.compileFiles([file])
+	assert.equal(ok.diagnostics.find((d) => d.errorCode === 1878).sourceLocation.file, file)
+	assert.ok(ok.artifacts[file])
+	writeFileSync(file, 'contract A { uint x; uint x; }')
+	const bad = c.compileFiles([file])
+	const diag = bad.errors.find((d) => d.severity === 'error')
+	assert.equal(diag.sourceLocation.file, file)
+	assert.equal(diag.secondarySourceLocations[0].file, file)
+})
+
+test('canonical library and output selection paths address the same project source', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'src'))
+	const file = join(root, 'src/A.sol')
+	writeFileSync(
+		file,
+		'library L {function f() external pure returns(uint){return 1;}} contract A {function g() external pure returns(uint){return L.f();}}',
+	)
+	const address = '12'.repeat(20)
+	const solcSettings = {
+		libraries: { [file]: { L: '0x' + address } },
+		outputSelection: { [file]: { A: ['abi', 'evm.bytecode.object', 'evm.bytecode.linkReferences'] } },
+	}
+	const c = Compiler.fromFoundryRoot(root, { solcSettings })
+	for (const out of [c.compileFiles([file]), c.compileProject(), c.compileContract('A')]) {
+		const a = out.artifacts[file].contracts.A
+		assert.equal(a.abi[0].name, 'g')
+		assert.ok(a.creationBytecode.hex.includes(address))
+	}
+	assert.deepEqual(Object.keys(solcSettings.libraries), [file])
+})
+
+test('language options retain case-insensitive JS behavior across entry points', (t) => {
+	const root = workspace(t)
+	const compiler = Compiler.fromRoot(root, { cacheEnabled: false, language: 'Solidity' })
+	assert.ok(compiler.compileSource('contract A {}').artifact.contracts.A)
+	const yul = 'object "Y" { code { stop() } }'
+	assert.ok(compiler.compileSources({ 'Y.src': yul }, { language: 'YUL' }).artifact.contracts.Y)
+	const path = join(root, 'A.json')
+	writeFileSync(path, JSON.stringify(new Ast().fromSource('contract A {}').sourceUnit()))
+	const out = compiler.compileFiles([path], { language: 'Vyper', vyperSettings: { optimize: 'Gas' } })
+	assert.ok(out.artifact.contracts.A.creationBytecode)
+	assert.throws(() => new Compiler({ language: 'Bad' }), /JsCompilerLanguage/)
+})
+
+test('standard JSON import validates the shape of decoded contracts', () => {
+	const { Contract } = require('..')
+	for (const raw of ['42', 'null', '{"abi":42}', [], { abi: [null] }, { evm: { bytecode: 1 } }])
+		assert.throws(() => Contract.fromSolcContractOutput('A', raw), /Failed to parse contract JSON/)
+	assert.deepEqual(Contract.fromSolcContractOutput('A', '{"abi":[]}').abi, [])
+})
+
+test('AST parsing and validation report every independent error', () => {
+	const functions = 'function a() public { unknownA(); } function b() public { unknownB(); }'
+	const both = (err) => (err.message.match(/DeclarationError/g) ?? []).length === 2
+	assert.throws(() => new Ast().fromSource('contract A {' + functions + '}'), both)
+	const ast = new Ast().fromSource('contract A{}').injectShadow(functions)
+	// SolidityAST import can report a general analysis error followed by
+	// a separate exception, rather than the two source declaration errors.
+	const messages = ast
+		.compile()
+		.errors.filter((d) => d.severity === 'error')
+		.map((d) => d.formattedMessage ?? d.message)
+	assert.ok(messages.length >= 2)
+	assert.throws(
+		() => ast.validate(),
+		(err) => err.message.endsWith(messages.join('\n')),
+	)
+})
+
+for (const solcVersion of ['0.5.17', '0.6.8', '0.8.7']) {
+	test('honors solc ' + solcVersion + ' path flags without leaking cwd imports', {
+		skip: !Compiler.isSolcVersionInstalled(solcVersion),
+	}, (t) => {
+		const root = workspace(t)
+		const compiler = Compiler.fromRoot(root, { solcVersion, cacheEnabled: false })
+		const source = 'pragma solidity ' + solcVersion + '; contract A{}'
+		assert.ok(compiler.compileSource(source).artifact.contracts.A.creationBytecode.hex)
+		assert.ok(compiler.compileSource(source, { includePaths: [root] }).artifact.contracts.A.creationBytecode.hex)
+		const file = join(root, 'Dep.sol')
+		writeFileSync(file, 'contract Dep{}')
+		assert.equal(compiler.compileSource('import "' + file + '"; contract A is Dep{}').hasCompilerErrors(), true)
+	})
+}
+
+test('ignored files under symlinked source roots stay out of project builds', {
+	skip: process.platform === 'win32',
+}, (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'real'))
+	require('node:fs').symlinkSync('real', join(root, 'src'))
+	writeFileSync(join(root, 'real/A.sol'), 'contract A{}')
+	writeFileSync(join(root, 'real/Broken.sol'), 'contract Broken {')
+	const c = Compiler.fromFoundryRoot(root, { ignoredPaths: ['src/Broken.sol'] })
+	assert.equal(c.compileProject().artifact.contracts.A.name, 'A')
+})
+
+test('compileSources infers map keys independently of the constructor language', () => {
+	const c = new Compiler({ cacheEnabled: false, language: 'yul' })
+	assert.ok(c.compileSources({ 'A.sol': 'contract A {}' }).artifact.contracts.A)
+	assert.ok(c.compileSource('object "Y" { code { stop() } }').artifact.contracts.Y)
+})
+
+test('contract discovery keeps parser failures when it cannot find the requested declaration', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'src'))
+	writeFileSync(join(root, 'src/Broken.sol'), 'contract Broken {uint x = ;}')
+	writeFileSync(join(root, 'src/Good.sol'), 'contract Good {}')
+	const c = Compiler.fromFoundryRoot(root)
+	assert.ok(c.compileContract('Good').artifact.contracts.Good)
+	const output = c.compileContract('Broken')
+	assert.ok(
+		output.errors.some(
+			(error) => error.errorType === 'ParserError' && error.sourceLocation.file.endsWith('Broken.sol'),
+		),
+	)
+})
+
+test('older solc resolves transitive bare imports and observes changed files', {
+	skip: !Compiler.isSolcVersionInstalled('0.8.4'),
+}, (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'contracts'))
+	mkdirSync(join(root, 'node_modules/dep'), { recursive: true })
+	const dep = join(root, 'node_modules/dep/C.sol')
+	const file = join(root, 'contracts/A.sol')
+	writeFileSync(file, 'import "dep/B.sol"; contract A is B {}')
+	writeFileSync(join(root, 'node_modules/dep/B.sol'), 'import "./C.sol"; contract B is C {}')
+	writeFileSync(dep, 'contract C {}')
+	const c = Compiler.fromHardhatRoot(root, { solcVersion: '0.8.4' })
+	for (const out of [c.compileProject(), c.compileFiles([file]), c.compileContract('A')]) {
+		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.diagnostics))
+		assert.ok(out.artifacts[file].contracts.A.creationBytecode.hex)
+	}
+	writeFileSync(dep, 'contract Changed {}')
+	assert.equal(c.compileProject().hasCompilerErrors(), true)
+})
+
+test('empty input and unsafe instrumentation explain what failed', () => {
+	assert.throws(() => new Compiler().compileFiles([]), /compileFiles requires at least one path/)
+	const ast = new Ast().fromSource('contract A {function f() external {assembly { stop() }}}')
+	assert.throws(() => ast.injectShadowAtEdges('f', { after: 'require(true);' }), /inline assembly/)
+})
+
+test('nonzero subprocess errors include compiler stderr', { skip: process.platform === 'win32' }, (t) => {
+	const root = workspace(t)
+	const path = join(root, 'fixture')
+	writeFileSync(path, '#!/bin/sh\necho "compiler test detail" >&2\nexit 1\n', { mode: 0o755 })
+	const compiler = Compiler.fromRoot(root, { language: 'vyper', vyperSettings: { path } })
+	assert.throws(() => compiler.compileSource(''), /compiler test detail/)
+})
+
+test('failed and successful Linux launches release their pipe descriptors', {
+	skip: process.platform !== 'linux',
+}, (t) => {
+	const root = workspace(t)
+	const ok = Compiler.fromRoot(root, { cacheEnabled: false })
+	const bad = Compiler.fromRoot(root, { language: 'vyper', vyperSettings: { path: join(root, 'missing') } })
+	const run = () => {
+		assert.throws(() => bad.compileSource('x: uint256'), { code: 'FileNotFound' })
+		assert.equal(ok.compileSource('contract A{}').hasCompilerErrors(), false)
+	}
+	run()
+	const count = () => readdirSync('/proc/self/fd').length
+	const before = count()
+	for (let i = 0; i < 20; i++) run()
+	assert.ok(count() <= before, 'each launch must release its pipes')
+})
+
+test('leading braces in Yul and Solidity do not imply a serialized source unit', (t) => {
+	const root = workspace(t)
+	const c = Compiler.fromRoot(root, { cacheEnabled: false })
+	const path = join(root, 'Block.yul')
+	writeFileSync(path, '{ let x := 1 sstore(0, x) }')
+	for (const opts of [undefined, { language: 'yul' }]) {
+		const out = c.compileFiles([path], opts)
+		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.diagnostics))
+	}
+	const bad = join(root, 'Broken.sol')
+	writeFileSync(bad, '{ broken }')
+	assert.ok(c.compileFiles([bad]).errors.some((e) => e.errorType === 'ParserError'))
+})

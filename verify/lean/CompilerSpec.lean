@@ -233,3 +233,54 @@ theorem independent_of_chunking (left right : List (List UInt8)) (bytes : List U
   rw [streaming_exact, streaming_exact, same]
 
 end Publication
+
+namespace LegacyImports
+
+/-- Each discovered source body is read with a limit equal to the remaining
+    byte budget. A read that exceeds the limit aborts compilation. -/
+def admit : Nat → List Nat → Option Nat
+  | budget, [] => some budget
+  | budget, n :: ns => if n ≤ budget then admit (budget - n) ns else none
+
+theorem exact_budget (sizes : List Nat) (budget remaining : Nat) :
+    admit budget sizes = some remaining ↔ sizes.sum + remaining = budget := by
+  induction sizes generalizing budget with
+  | nil => simp [admit, eq_comm]
+  | cons n ns ih =>
+    rw [admit, List.sum_cons]
+    split
+    · rw [ih]
+      omega
+    · simp only [reduceCtorEq, false_iff]
+      omega
+
+theorem independent_of_discovery_order (sizes other : List Nat)
+    (perm : sizes.Perm other) (budget remaining : Nat) :
+    admit budget sizes = some remaining ↔ admit budget other = some remaining := by
+  rw [exact_budget, exact_budget, perm.sum_nat]
+
+end LegacyImports
+
+namespace LinuxSpawn
+
+/-- Three pipes, each with a read end (0) and write end (1). For every
+    prefix of successful pipe creations the child-facing ends are closed
+    in the parent. The other ends transfer only on a successful spawn. -/
+def closes (opened pipe side : Nat) (success : Bool) :=
+  if pipe < opened then
+    (if side = (if pipe = 0 then 0 else 1) then 1 else 0) +
+    (if !success && side == (if pipe = 0 then 1 else 0) then 1 else 0)
+  else 0
+
+theorem failure_closes_once (opened pipe side : Nat) (valid : side ≤ 1) :
+    closes opened pipe side false = if pipe < opened then 1 else 0 := by
+  have : side = 0 ∨ side = 1 := by omega
+  rcases this with h | h <;> by_cases hp : pipe = 0 <;> simp [closes, h, hp]
+
+theorem success_partitions_ownership (pipe side : Nat) (p : pipe < 3) (s : side ≤ 1) :
+    closes 3 pipe side true + (if side = (if pipe = 0 then 1 else 0) then 1 else 0) = 1 := by
+  simp only [closes, ite_eq_left p]
+  have : side = 0 ∨ side = 1 := by omega
+  rcases this with h | h <;> by_cases hp : pipe = 0 <;> simp [h, hp]
+
+end LinuxSpawn

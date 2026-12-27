@@ -9,7 +9,16 @@ const Language = @import("Input.zig").Language;
 pub const Options = struct {
     /// A trusted, writable directory. Requires an absolute solc path.
     cache_dir: ?String = null,
+    /// Optional host launcher for absolute paths. It must preserve argv and
+    /// return a child with piped stdin, stdout and stderr owned by the caller.
+    launcher: ?struct {
+        spawn: *const fn (Allocator, []const String, std.process.Environ) anyerror!std.process.Child,
+        environ: std.process.Environ,
+    } = null,
+
     capture_input: bool = false,
+    /// Optional borrowed sink for stderr on nonzero compiler exit.
+    failure_log: ?*Io.Writer = null,
     solc: String = "solc",
     /// Optional trusted release for Foundry-compatible standard JSON settings.
     solc_version: ?std.SemanticVersion = null,
@@ -19,6 +28,11 @@ pub const Options = struct {
     base_path: ?String = null,
     include_paths: []const String = &.{},
     allow_paths: []const String = &.{},
+
+    pub fn supportsIncludePaths(self: Options) bool {
+        const v = self.solc_version orelse return true;
+        return v.order(.{ .major = 0, .minor = 8, .patch = 8 }) != .lt;
+    }
 };
 
 fn send(io: Io, file: Io.File, input: String) !void {
@@ -39,11 +53,19 @@ pub fn run(
     var allowed: ?[]u8 = null;
     defer if (allowed) |paths| allocator.free(paths);
     const vyper = language == .vyper;
+    const supports_base = if (options.solc_version) |v| v.order(.{ .major = 0, .minor = 6, .patch = 9 }) != .lt else true;
+    var cwd: std.process.Child.Cwd = .inherit;
     try args.appendSlice(allocator, &.{ if (vyper) options.vyper else options.solc, "--standard-json" });
     if (!vyper) {
         if (options.base_path) |path| {
-            try args.appendSlice(allocator, &.{ "--base-path", path });
-            for (options.include_paths) |inc| try args.appendSlice(allocator, &.{ "--include-path", inc });
+            if (supports_base) {
+                try args.appendSlice(allocator, &.{ "--base-path", path });
+            } else {
+                cwd = .{ .path = path };
+            }
+            if (options.supportsIncludePaths()) {
+                for (options.include_paths) |inc| try args.appendSlice(allocator, &.{ "--include-path", inc });
+            }
             if (options.allow_paths.len != 0) {
                 for (options.allow_paths) |item| {
                     if (item.len == 0 or std.mem.findScalar(u8, item, ',') != null) return error.InvalidPath;
@@ -57,7 +79,7 @@ pub fn run(
         }
     }
     for (args.items) |arg| if (arg.len == 0 or std.mem.findScalar(u8, arg, 0) != null) return error.InvalidArgument;
-    return invoke(allocator, io, args.items, input, max_output_bytes) catch |err| {
+    return invoke(allocator, io, options, cwd, args.items, input, max_output_bytes) catch |err| {
         // Older solc versions reject --no-import-callback. Keep them out of
         // the working directory and give the import callback an empty root.
         if (err != error.UnknownImportFlag or vyper or options.base_path != null) return err;
@@ -66,21 +88,33 @@ pub fn run(
         const prefix = if (@import("builtin").os.tag == .windows) "" else "/tmp/";
         const empty = try std.fmt.allocPrint(allocator, "{s}tevm-empty-{x}", .{ prefix, &nonce });
         defer allocator.free(empty);
-        const cwd = Io.Dir.cwd();
-        try cwd.createDir(io, empty, if (@import("builtin").os.tag == .windows) .default_dir else .fromMode(0o700));
-        defer cwd.deleteDir(io, empty) catch {};
-        return invoke(allocator, io, &.{ options.solc, "--standard-json", "--base-path", empty }, input, max_output_bytes);
+        const parent = Io.Dir.cwd();
+        try parent.createDir(io, empty, if (@import("builtin").os.tag == .windows) .default_dir else .fromMode(0o700));
+        defer parent.deleteDir(io, empty) catch {};
+        // Before 0.6.9 even --base-path is unknown. Changing only the child's
+        // cwd avoids reading imports from the parent process's directory.
+        return invoke(allocator, io, options, .{ .path = empty }, &.{ options.solc, "--standard-json" }, input, max_output_bytes);
     };
 }
 
-fn invoke(allocator: Allocator, io: Io, argv: []const String, input: String, max_output_bytes: usize) ![]u8 {
-    var child = try std.process.spawn(io, .{
+fn invoke(allocator: Allocator, io: Io, options: Options, cwd: std.process.Child.Cwd, argv: []const String, input: String, max_output_bytes: usize) ![]u8 {
+    const child_options: std.process.SpawnOptions = .{
         .argv = argv,
+        .cwd = cwd,
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .pipe,
         .create_no_window = true,
-    });
+    };
+    // A legacy compiler can require a private working directory. Only use
+    // the host launcher when no path or cwd resolution is necessary.
+    var child = if (options.launcher != null and cwd == .inherit and std.fs.path.isAbsolute(argv[0]))
+        options.launcher.?.spawn(allocator, argv, options.launcher.?.environ) catch |err| switch (err) {
+            error.ClosedStandardStream => try std.process.spawn(io, child_options),
+            else => return err,
+        }
+    else
+        try std.process.spawn(io, child_options);
     defer child.kill(io);
     // A compiler may write diagnostics before consuming all of stdin. Drain
     // both output streams while feeding it, even for inputs larger than a pipe.
@@ -110,6 +144,7 @@ fn invoke(allocator: Allocator, io: Io, argv: []const String, input: String, max
         if (std.mem.find(u8, stderr, "unrecognised option '--no-import-callback'") != null or
             std.mem.find(u8, stderr, "unrecognized option '--no-import-callback'") != null)
             return error.UnknownImportFlag;
+        if (options.failure_log) |log| log.writeAll(stderr) catch {};
         return error.CompilerProcessFailed;
     }
     try written;

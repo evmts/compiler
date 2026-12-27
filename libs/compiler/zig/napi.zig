@@ -94,6 +94,9 @@ const Session = struct {
         const io = session.threaded.io();
         session.compiler = .init(gpa, io, .{ .solc = options.solc, .vyper = options.vyper });
         errdefer session.compiler.deinit();
+        if (builtin.os.tag == .linux) {
+            session.compiler.options.launcher = .{ .spawn = @import("LinuxSpawn.zig").spawn, .environ = environ };
+        }
         session.project = if (options.root) |root| try tevm.Project.open(gpa, io, root, options.layout) else null;
         errdefer if (session.project) |*project| project.deinit();
         if (session.project) |*project| {
@@ -159,6 +162,26 @@ fn encode(a: Allocator, value: anytype) !String {
     return std.json.Stringify.valueAlloc(a, value, .{ .emit_null_optional_fields = false });
 }
 
+// A leading brace also starts a valid Yul block. Outside .json files
+// require an actual serialized SourceUnit before switching input formats.
+fn fileLanguage(a: Allocator, canonical: String, bytes: String, req: Request) !tevm.Language {
+    const ext = std.fs.path.extension(canonical);
+    const json = std.ascii.eqlIgnoreCase(ext, ".json");
+    const trimmed = std.mem.trimStart(u8, bytes, " \r\n\t");
+    if (std.mem.startsWith(u8, trimmed, "{")) {
+        const Header = struct { nodeType: String = "" };
+        const header: ?Header = std.json.parseFromSliceLeaky(Header, a, bytes, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => null,
+        };
+        if (header) |unit| if (json or std.mem.eql(u8, unit.nodeType, "SourceUnit")) return .solidity_ast;
+    }
+    if (json) return error.InvalidAstSource;
+    if (req.override) return req.language;
+    if (ext.len == 0) return .solidity;
+    return tevm.Language.fromPath(canonical);
+}
+
 fn loadFiles(a: Allocator, io: std.Io, req: Request, language: *tevm.Language, project: ?tevm.Project) ![]const tevm.Source {
     var remaining: usize = (tevm.Config{}).max_input_bytes;
     const sources = try a.alloc(tevm.Source, req.files.len);
@@ -170,14 +193,7 @@ fn loadFiles(a: Allocator, io: std.Io, req: Request, language: *tevm.Language, p
         if ((try seen.getOrPut(a, canonical)).found_existing) continue;
         const bytes = try std.Io.Dir.cwd().readFileAlloc(io, canonical, a, .limited(remaining));
         remaining -= bytes.len;
-        const trimmed = std.mem.trimStart(u8, bytes, " \r\n\t");
-        var lang = if (std.mem.startsWith(u8, trimmed, "{"))
-            tevm.Language.solidity_ast
-        else
-            tevm.Language.fromPath(canonical) catch if (req.override) req.language else if (std.fs.path.extension(canonical).len == 0) tevm.Language.solidity else return error.UnknownLanguage;
-        if (lang == .solidity_ast) {
-            if (!std.mem.startsWith(u8, trimmed, "{")) return error.InvalidAstSource;
-        } else if (req.override) lang = req.language;
+        const lang = try fileLanguage(a, canonical, bytes, req);
         if (count == 0) language.* = lang;
         if (language.* != lang) {
             if (language.* == .solidity_ast or lang == .solidity_ast) return error.MixedInput;
@@ -193,18 +209,19 @@ fn loadFiles(a: Allocator, io: std.Io, req: Request, language: *tevm.Language, p
     return sources[0..count];
 }
 
-fn compileFiles(s: *Session, a: Allocator, language: tevm.Language, sources: []const tevm.Source, settings: tevm.Settings) !tevm.Output {
+fn compileFiles(s: *Session, a: Allocator, language: tevm.Language, sources: []const tevm.Source, supplied: tevm.Settings) !tevm.Output {
     const compiler = &s.compiler;
+    const settings = if (language == .solidity and s.project != null and s.project.?.layout != .synthetic)
+        try s.project.?.fileSettings(a, supplied)
+    else
+        supplied;
     var result = try compiler.compileSources(language, sources, settings);
     const project = s.project orelse return result;
     if (language != .solidity or project.layout == .synthetic or compiler.options.base_path != null) return result;
     for (result.diagnostics) |diagnostic| {
-        if (diagnostic.error_code != 6275) continue;
+        if (diagnostic.missingImport() == null) continue;
         result.deinit();
-        var options = compiler.options;
-        options.base_path = project.paths.root;
-        options.include_paths = try std.mem.concat(a, String, &.{ project.paths.include_paths, project.paths.libraries });
-        options.allow_paths = project.paths.allowed_paths;
+        const options = try project.resolverOptions(a, compiler.options);
         var resolver = tevm.Compiler(.{}).init(gpa, compiler.io, options);
         defer resolver.deinit();
         return resolver.compileSources(language, sources, settings);
@@ -300,11 +317,11 @@ const AstCompiler = struct {
     pub fn compileSource(self: *AstCompiler, language: tevm.Language, source: String, settings: tevm.Settings) !tevm.Output {
         var output = try self.compiler.compileSource(language, source, self.parse_settings orelse settings);
         errdefer output.deinit();
+        var messages: std.ArrayList(String) = .empty;
         for (output.diagnostics) |diagnostic| {
-            if (diagnostic.severity != .@"error") continue;
-            self.detail = try self.scratch.dupe(u8, diagnostic.formatted_message orelse diagnostic.message);
-            break;
+            if (diagnostic.severity == .@"error") try messages.append(self.scratch, diagnostic.formatted_message orelse diagnostic.message);
         }
+        if (messages.items.len != 0) self.detail = try std.mem.join(self.scratch, "\n", messages.items);
         return output;
     }
 };
@@ -334,7 +351,7 @@ fn editAst(compiler: *AstCompiler, a: Allocator, req: Request) !String {
     return ast.toJson(a);
 }
 
-fn invokeRequest(env: Env, info: Info) !Value {
+fn invokeRequest(env: Env, info: Info) !?Value {
     var scratch: std.heap.ArenaAllocator = .init(gpa);
     defer scratch.deinit();
     const a = scratch.allocator();
@@ -342,7 +359,17 @@ fn invokeRequest(env: Env, info: Info) !Value {
     const bytes = try arg(env, info, a, &data);
     const s: *Session = @ptrCast(@alignCast(data orelse return error.InvalidSession));
     const req = try std.json.parseFromSliceLeaky(Request, a, bytes, .{});
-    return string(env, try dispatch(s, a, req));
+    var failure: std.Io.Writer.Allocating = .init(a);
+    s.compiler.options.failure_log = &failure.writer;
+    defer s.compiler.options.failure_log = null;
+    const bytes_out = dispatch(s, a, req) catch |err| {
+        const detail = std.mem.trim(u8, failure.written(), " \t\r\n");
+        if (err != error.CompilerProcessFailed or detail.len == 0) return err;
+        const message = try std.fmt.allocPrintSentinel(a, "Compiler process failed: {s}", .{detail[0..@min(4096, detail.len)]}, 0);
+        _ = napi_throw_error(env, @errorName(err), message.ptr);
+        return null;
+    };
+    return try string(env, bytes_out);
 }
 
 fn call(env: Env, info: Info) callconv(.c) ?Value {

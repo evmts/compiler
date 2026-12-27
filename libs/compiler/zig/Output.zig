@@ -28,6 +28,16 @@ pub const Diagnostic = struct {
     source_location: ?Value,
     raw: Value,
 
+    /// Old solc versions report the same message without a numeric code.
+    pub fn missingImport(self: Diagnostic) ?String {
+        if (self.severity != .@"error" or (self.error_code != null and self.error_code != 6275)) return null;
+        const prefix = "Source \"";
+        if (!std.mem.startsWith(u8, self.message, prefix)) return null;
+        const name = self.message[prefix.len..];
+        const end = std.mem.find(u8, name, "\" not found") orelse return null;
+        return name[0..end];
+    }
+
     fn parse(value: Value) !Diagnostic {
         const level = text(value, "severity") orelse return error.InvalidDiagnostic;
         const severity = std.meta.stringToEnum(Severity, level) orelse return error.InvalidDiagnostic;

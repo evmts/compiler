@@ -35,6 +35,10 @@ const mixed = 'compileSources does not support mixing inline source strings with
 const messages = {
 	FragmentContractNotFound:
 		"Failed to locate fragment contract: Parse failed: Fragment contract '__AstFragment' not found",
+	InlineAssembly: 'injectShadowAtEdges does not support functions that contain inline assembly.',
+	MissingImplementation: 'Cannot instrument a function without an implementation',
+	InvalidSelector: "Expected a function name or a signature ending in ')'.",
+	AmbiguousContract: 'More than one contract matches the requested name.',
 	InvalidSolidity: 'Analysis of the AST failed',
 	EmptyHooks: 'injectShadowAtEdges requires a `before` and/or `after` snippet.',
 	AmbiguousFunction: 'Function name is ambiguous. Please provide a full function signature.',
@@ -51,6 +55,14 @@ function call(session, req) {
 		return JSON.parse(session(JSON.stringify(req)))
 	} catch (err) {
 		let message = messages[err.code]
+		if (err.code === 'EmptySources')
+			message =
+				req.op === 'files' ? 'compileFiles requires at least one path.' : 'compileSources requires at least one source.'
+		if (err.code === 'CompilerProcessFailed')
+			message =
+				err.message === err.code
+					? 'Compiler process failed. Check the installed version and compiler options.'
+					: err.message
 		if (req.op === 'hex') message = `Invalid hex-encoded bytecode: ${err.message}`
 		if (err.code === 'InvalidCompilerVersion') {
 			message = `Failed to parse solc version: unexpected character '${req.target?.[0] ?? ''}' while parsing major version number`
@@ -68,6 +80,29 @@ function call(session, req) {
 		if (!message) throw err
 		throw Object.assign(new Error(message, { cause: err }), { code: err.code })
 	}
+}
+
+function enumValue(value, name, choices) {
+	if (value == null) return undefined
+	const normalized = typeof value === 'string' ? value.toLowerCase() : undefined
+	if (!choices.includes(normalized)) throw new TypeError(`Invalid ${name} value \`${value}\``)
+	return normalized
+}
+
+function compilerOptions(opts = {}) {
+	if (opts.language == null && opts.loggingLevel == null && opts.vyperSettings == null) return opts
+	const { language, loggingLevel, vyperSettings } = opts
+	return present({
+		...opts,
+		language: enumValue(language, 'JsCompilerLanguage', ['solidity', 'vyper', 'yul']),
+		loggingLevel: enumValue(loggingLevel, 'JsLoggingLevel', ['silent', 'error', 'warn', 'info']),
+		vyperSettings:
+			vyperSettings &&
+			present({
+				...vyperSettings,
+				optimize: enumValue(vyperSettings.optimize, 'JsVyperOptimizationMode', ['gas', 'codesize', 'none']),
+			}),
+	})
 }
 
 const severityLevel = { error: 0, warning: 1, info: 2, information: 2 }
@@ -202,6 +237,7 @@ class Compiler {
 		})
 	}
 	constructor(opts = {}, root = process.cwd(), layout = 'synthetic') {
+		opts = compilerOptions(opts)
 		this.#options = clone(opts)
 		if (opts.allowPaths) this.#options.allowPaths = opts.allowPaths.map((p) => resolve(p))
 		let absolute
@@ -273,7 +309,9 @@ class Compiler {
 				: undefined
 		const response = call(session, {
 			...req,
-			settings: settings(options, language),
+			// A serialized AST always needs Solidity settings, even if ordinary
+			// files in the request were explicitly assigned to Vyper.
+			settings: settings(options, req.op === 'files' ? 'solidity' : language),
 			vyper_settings: req.op === 'files' ? settings(options, 'vyper') : undefined,
 			no_artifacts: options.noArtifacts,
 			build_info: options.buildInfoEnabled,
@@ -295,18 +333,20 @@ class Compiler {
 		return output
 	}
 	compileSource(target, opts) {
+		opts = compilerOptions(opts)
 		const language = opts?.language ?? this.#options.language ?? 'solidity'
 		const path = `__VIRTUAL__.${{ solidity: 'sol', yul: 'yul', vyper: 'vy' }[language]}`
 		return this.#sources({ [path]: target }, opts, true)
 	}
 	compileSources(sources, opts) {
+		opts = compilerOptions(opts)
 		return this.#sources(sources, opts, false)
 	}
 	#sources(values, opts, inline) {
 		const sources = Object.entries(values)
 		const ast = typeof sources[0]?.[1] === 'object'
 		if (sources.some(([, value]) => (typeof value === 'object') !== ast)) throw new Error(mixed)
-		let language = opts?.language ?? this.#options.language
+		let language = opts?.language ?? (inline ? this.#options.language : undefined)
 		if (!ast && !language && !inline) {
 			for (const [path] of sources) {
 				const ext = require('node:path').extname(path).toLowerCase()
@@ -332,6 +372,7 @@ class Compiler {
 		)
 	}
 	compileFiles(files, opts) {
+		opts = compilerOptions(opts)
 		const level = opts?.loggingLevel ?? this.#options.loggingLevel
 		if (level === 'info') console.log('compiling filesystem sources', files)
 		try {
@@ -343,9 +384,11 @@ class Compiler {
 		}
 	}
 	compileProject(opts) {
+		opts = compilerOptions(opts)
 		return this.#run({ op: 'project' }, opts)
 	}
 	compileContract(target, opts) {
+		opts = compilerOptions(opts)
 		return this.#run({ op: 'contract', target }, opts)
 	}
 }
@@ -389,7 +432,7 @@ class Ast {
 						)
 					: undefined,
 			name: options.instrumentedContract,
-			strategy: options.resolveConflictStrategy,
+			strategy: enumValue(options.resolveConflictStrategy, 'JsResolveConflictStrategy', ['safe', 'replace']),
 			ast: op === 'parse' ? undefined : JSON.stringify(this.#unit),
 			...request,
 		})
@@ -405,7 +448,7 @@ class Ast {
 	}
 	fromSource(source, opts) {
 		if (typeof source !== 'string') return this.#edit('parse', { ast: JSON.stringify(source) }, opts)
-		if ((opts?.loggingLevel ?? this.#defaults.options.loggingLevel) === 'info')
+		if ((opts?.loggingLevel ?? this.#defaults.options.loggingLevel)?.toLowerCase() === 'info')
 			console.log('loading AST from source text')
 		return this.#edit('parse', { target: source }, opts)
 	}
@@ -447,9 +490,10 @@ class Ast {
 		if (!unit)
 			throw new Error(
 				'Analysis of the AST failed: ' +
-					(output.diagnostics.find((item) => item.severity === 'error')?.formattedMessage ??
-						output.diagnostics.find((item) => item.severity === 'error')?.message ??
-						'missing AST output'),
+					(output.diagnostics
+						.filter((d) => d.severity === 'error')
+						.map((d) => d.formattedMessage ?? d.message)
+						.join('\n') || 'missing AST output'),
 			)
 		this.#unit = unit
 		return this
@@ -523,6 +567,32 @@ function snapshot(name, value, sourcePath, sourceId, project) {
 	return data
 }
 
+function checkContractOutput(value) {
+	const record = (v) => v != null && typeof v === 'object' && !Array.isArray(v)
+	if (!record(value)) throw new TypeError('Expected a contract object.')
+	if (
+		value.abi != null &&
+		(!Array.isArray(value.abi) ||
+			!value.abi.every(
+				(item) =>
+					record(item) &&
+					abiKinds.includes(item.type) &&
+					(!['function', 'error', 'event'].includes(item.type) || typeof item.name === 'string') &&
+					(item.inputs == null || Array.isArray(item.inputs)) &&
+					(item.outputs == null || Array.isArray(item.outputs)),
+			))
+	)
+		throw new TypeError('Expected an array of ABI entries.')
+	for (const field of ['evm', 'userdoc', 'devdoc', 'storageLayout', 'ewasm']) {
+		if (value[field] != null && !record(value[field])) throw new TypeError(`Expected ${field} to be an object.`)
+	}
+	const { bytecode, deployedBytecode } = value.evm ?? {}
+	for (const code of [bytecode, deployedBytecode, deployedBytecode?.bytecode]) {
+		if (code != null && (!record(code) || (code.object != null && typeof code.object !== 'string')))
+			throw new TypeError('Invalid bytecode object.')
+	}
+}
+
 class Contract {
 	#state
 	constructor(state, owner) {
@@ -538,14 +608,13 @@ class Contract {
 			)
 	}
 	static fromSolcContractOutput(name, value) {
-		if (typeof value === 'string') {
-			try {
-				value = JSON.parse(value)
-			} catch (cause) {
-				throw new Error(`Failed to parse contract JSON: ${cause.message}`, { cause })
-			}
+		try {
+			if (typeof value === 'string') value = JSON.parse(value)
+			checkContractOutput(value)
+			return new Contract(snapshot(name, value))
+		} catch (cause) {
+			throw new Error(`Failed to parse contract JSON: ${cause.message}`, { cause })
 		}
-		return new Contract(snapshot(name, value))
 	}
 	withAddress(address) {
 		if (contractLogging === 'info') console.log('setting contract address')
@@ -679,6 +748,20 @@ class CompileOutput {
 		}
 		const { raw = {}, selected, cacheHit, project, virtual, language } = response
 		const vyper = (language ?? opts.language) === 'vyper'
+		const sourcePathFor = (path) => {
+			if (virtual && path === response.virtualKey) return virtual
+			if (response.projectPaths) return projectSource(response.projectPaths, path, opts.slashPaths)
+			return path
+		}
+		// Preserve byte offsets and solc's original message, but expose one
+		// consistent identity for artifact keys and diagnostic locations.
+		if (response.projectPaths || virtual) {
+			for (const item of raw.errors ?? []) {
+				for (const location of [item.sourceLocation, ...(item.secondarySourceLocations ?? [])]) {
+					if (location?.file) location.file = sourcePathFor(location.file)
+				}
+			}
+		}
 		this.#diagnostics = (raw.errors ?? []).map(vyper ? vyperDiagnostic : diagnostic)
 		if (opts.compilerSeverity != null || opts.ignoredErrorCodes?.length) {
 			const threshold = severityLevel[opts.compilerSeverity?.toLowerCase() ?? 'info']
@@ -708,17 +791,11 @@ class CompileOutput {
 		for (const path of new Set([...Object.keys(raw.sources), ...Object.keys(raw.contracts)])) {
 			const file = Object.hasOwn(raw.sources, path) ? raw.sources[path] : {}
 			const items = Object.hasOwn(raw.contracts, path) ? raw.contracts[path] : {}
-			const mapped =
-				virtual && path === response.virtualKey
-					? virtual
-					: response.projectPaths
-						? projectSource(response.projectPaths, path, opts.slashPaths)
-						: undefined
-			const sourcePath = mapped ?? path
+			const sourcePath = sourcePathFor(path)
 			const ast = vyper ? undefined : file.ast
 			if (ast) normalizeNodes(ast)
 			if (vyper) file.ast = {}
-			if (mapped && mapped !== path) {
+			if (sourcePath !== path) {
 				for (const obj of [raw.contracts, raw.sources]) {
 					if (Object.hasOwn(obj, path)) {
 						obj[sourcePath] = obj[path]

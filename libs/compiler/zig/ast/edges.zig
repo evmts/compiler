@@ -24,11 +24,11 @@ pub fn fragment(a: Allocator, selector: String, hooks: Hooks) ![]u8 {
         const start = std.mem.findScalar(u8, selector, '(').?;
         const name = std.mem.trim(u8, selector[0..start], " \t");
         const args = selector[start..];
-        if (std.ascii.eqlIgnoreCase(name, "constructor")) {
+        if (std.mem.eql(u8, name, "constructor")) {
             try w.print("constructor{s} {{}}\n", .{args});
-        } else if (std.ascii.eqlIgnoreCase(name, "fallback")) {
+        } else if (std.mem.eql(u8, name, "fallback")) {
             try w.print("fallback{s} external {{}}\n", .{args});
-        } else if (std.ascii.eqlIgnoreCase(name, "receive")) {
+        } else if (std.mem.eql(u8, name, "receive")) {
             try w.print("receive{s} external payable {{}}\n", .{args});
         } else try w.print("function {s} external {{}}\n", .{selector});
     }

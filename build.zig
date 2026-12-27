@@ -51,6 +51,14 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         }),
     });
+    if (target.result.os.tag == .linux) {
+        const spawn = b.addTranslateC(.{
+            .root_source_file = b.addWriteFiles().add("spawn_api.h", "#include <spawn.h>\n"),
+            .target = target,
+            .optimize = optimize,
+        });
+        binding.root_module.addImport("spawn_h", spawn.createModule());
+    }
     binding.linker_allow_shlib_undefined = true;
     if (target.result.os.tag == .windows and target.result.cpu.arch == .x86_64) {
         const dlltool = b.addSystemCommand(&.{ "zig", "dlltool", "-m", "i386:x86-64", "-d" });

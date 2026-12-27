@@ -37,3 +37,4 @@ jobs:
       - run: node bench/compare.mjs --differential
       - run: node bench/compare.mjs --smoke
       - run: node bench/bindings.mjs --smoke
+      - run: node bench/launch.mjs --smoke
