@@ -2,20 +2,19 @@
 	"name": "compiler",
 	"$schema": "../../node_modules/nx/schemas/project-schema.json",
 	"projectType": "library",
-	"sourceRoot": "libs/compiler/src",
+	"sourceRoot": "libs/compiler/zig",
 	"tags": [],
 	"targets": {
 		"build": {
-			"cache": true,
+			"cache": false,
 			"outputs": ["{workspaceRoot}/libs/compiler/build"],
-			"executor": "@monodon/rust:napi",
+			"executor": "nx:run-commands",
 			"options": {
-				"dist": "libs/compiler/build",
-				"jsFile": "index.js"
+				"command": "node scripts/build-native.mjs"
 			},
 			"configurations": {
 				"production": {
-					"release": true
+					"command": "node scripts/build-native.mjs --production"
 				}
 			}
 		},
@@ -29,7 +28,7 @@
 			}
 		},
 		"test": {
-			"dependsOn": ["test:rust", "test:js", "test:typecheck", "test:e2e"]
+			"dependsOn": ["test:zig", "test:js", "test:typecheck", "test:e2e"]
 		},
 		"test:rust": {
 			"cache": false,
@@ -109,10 +108,24 @@
 			}
 		},
 		"lint": {
-			"dependsOn": ["lint:rust", "lint:js"]
+			"dependsOn": ["lint:js"]
 		},
 		"format": {
-			"dependsOn": ["format:rust", "format:js"]
+			"dependsOn": ["format:js", "format:zig"]
+		},
+		"test:zig": {
+			"cache": false,
+			"executor": "nx:run-commands",
+			"options": {
+				"command": "zig build test integration --summary all"
+			}
+		},
+		"format:zig": {
+			"cache": false,
+			"executor": "nx:run-commands",
+			"options": {
+				"command": "zig fmt --check build.zig build.zig.zon libs/compiler/zig"
+			}
 		}
 	}
 }

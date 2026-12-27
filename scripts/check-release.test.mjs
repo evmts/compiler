@@ -13,7 +13,7 @@ test('rejects incomplete native releases, wrong versions and bundler name collis
 	writeManifest('@tevm/compiler-rs')
 	const build = join(dir, 'build')
 	mkdirSync(build)
-	const files = ['index.js', 'index.d.ts', ...bindings.map((target) => `compiler.${target}.node`)]
+	const files = ['index.js', 'index.d.ts', 'native.cjs', 'install.cjs', ...bindings.map((target) => `compiler.${target}.node`)]
 	for (const name of files) writeFileSync(join(build, name), 'fixture')
 	const check = () => checkPackage(dir, '0.0.1')
 	check()

@@ -12,7 +12,7 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
   each owned artifact, including the single-source projection. The version
   is cloned before returning the output. No compiler borrow or N-API handle
   survives this operation.
-- [ARG] All exported N-API objects rely on napi-rs for handle scopes. AST JSON,
+- [ARG] The Rust oracle N-API objects rely on napi-rs for handle scopes. AST JSON,
   strings, bytecode and maps allocate owned Rust storage. Recursive JSON walks
   require bounded input depth and memory. Allocation failure can abort the
   process. Isolate untrusted compiles with process limits.
@@ -49,6 +49,14 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
   probe are trusted test jobs. The sample counts control external compilation
   work and must not be exposed as a network service.
 
+- The Node-API entry point holds compiler and environment memory until its
+  function finalizer runs. Construction errors unwind each initialized
+  resource. Every request gets a fresh arena and copies its single UTF-8
+  argument. Only a JS string copied by Node survives the call. No JS handles
+  cross callback or worker boundaries. Output trees are depth checked
+  before recursive serialization. The synthetic workspace is trusted for
+  writes and derives filenames from content, never from contract names.
+
 ## Reviewed source inventory
 
 - `libs/compiler/src/ast/ast_tests.rs` fb680b2e67fbfd2bad3e0585f7f77266a61db64070c200d94908fc683b342314
@@ -78,7 +86,7 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
 - `libs/compiler/src/internal/solc.rs` 046e1d990a91b00bc1d62a2df6b907638ed6b2b8d6bb62c725b4b9f873cad76c
 - `libs/compiler/src/internal/vyper.rs` 720b4e4a3563748ebc0183a61588acc00f8e272061ff9a62a3d91b7de53bc9a4
 - `libs/compiler/src/lib.rs` 340f205bef716da27cfda9e0dbde9a08c6b7f50e1549e3ca6f3d0b5f58f26231
-- `libs/compiler/zig/Ast.zig` c212fe35ba03c7eb21d17fb8b4c8d8b75ac9f16e6875fe5f8be2940a10ed7847
+- `libs/compiler/zig/Ast.zig` 5d84f3e2793e37d8d317f46ad6818867874f48493a4bb84698ba6209b6aba263
 - `libs/compiler/zig/Bytecode.zig` 042ad93fa5bff6ab66eb953bc7b5b729c1a63b966d37b2e5fcf9fd29ed1cddd1
 - `libs/compiler/zig/Compiler.zig` 64279d154683637ccd8ca744270263ec3c3e2926677370e86ae370432399ba1c
 - `libs/compiler/zig/Input.zig` fafec073a9d08eb838533099f38980419434126b58382013330f9f6c9816d0e0
@@ -90,6 +98,7 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
 - `libs/compiler/zig/ast/stitch.zig` 1fd3677e225291469bce5eac98395eb61303a84b11778818e710c21e50241e10
 - `libs/compiler/zig/ast/tree.zig` c10fc8c1d8ecdb1edb4323fc1b1219d2e4b2464e26443b17962102ff46def28d
 - `libs/compiler/zig/example.zig` bc9c5da9eccc0e056023c699a7c16a49920d28718804dc4f97cb6d0c343c9eb6
-- `libs/compiler/zig/integration.zig` 477e15c208784b3e5902e81e52f01e62f24f0aad33514f0ea8d46d0718970a1b
+- `libs/compiler/zig/integration.zig` 16293397ae1098a99d34b880d9886526cfd4c0c0107f1c45b5712e5291bc7442
+- `libs/compiler/zig/napi.zig` 58d3e766aced6c0499450e48458b4c058842733ce2c37a411fa4bed8c1fbe6a8
 - `libs/compiler/zig/probe.zig` c627bd9c0589123ea32753fcfb55b55e37b97b168174671ee6450d26c5ed12e9
 - `libs/compiler/zig/root.zig` 72a111095df76766d701cfc08a5237db92c2f223d2cf6cabe1c3b3f92b4462d7

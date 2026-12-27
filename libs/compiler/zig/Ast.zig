@@ -62,7 +62,11 @@ fn takeOutput(out: Output) !Ast {
 }
 
 pub fn fromSource(compiler: anytype, source: String) !Ast {
-    return takeOutput(try compiler.compileSource(.solidity, source, .{ .parse_only = true }));
+    // Semantic analysis supplies stateVariable, scope, constructor visibility
+    // and other fields required when solc reimports a complete target.
+    return takeOutput(try compiler.compileSource(.solidity, source, .{ .json =
+        \\{"outputSelection":{"*":{"":["ast"]}}}
+    }));
 }
 
 fn fragment(compiler: anytype, source: String) !Ast {
@@ -76,7 +80,7 @@ fn fragment(compiler: anytype, source: String) !Ast {
         \\
     , .{source});
     defer compiler.allocator.free(wrapped);
-    return fromSource(compiler, wrapped);
+    return takeOutput(try compiler.compileSource(.solidity, wrapped, .{ .parse_only = true }));
 }
 
 fn detached(self: Ast) !Ast {

@@ -11,8 +11,5 @@
     "sharedGlobals": [
       "{workspaceRoot}/.github/workflows/ci.yml"
     ]
-  },
-  "plugins": [
-    "@monodon/rust"
-  ]
+  }
 }

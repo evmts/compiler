@@ -3,7 +3,7 @@
 [![CI](https://github.com/evmts/compiler/actions/workflows/ci.yml/badge.svg)](https://github.com/evmts/compiler/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Rust + N-API bindings that expose Foundry's multi-language compiler stack (**Solidity**, **Yul**, and **Vyper**) to Node.js and Bun with project-aware caching (Foundry, Hardhat, or custom roots), AST instrumentation, and typed contract artifacts.
+Zig and Node-API bindings that expose local compiler binaries (**Solidity**, **Yul**, and **Vyper**) to Node.js and Bun with project-aware caching (Foundry, Hardhat, or custom roots), AST instrumentation, and typed contract artifacts.
 
 > Looking for bundler plugins (Vite, Webpack, esbuild, Rollup) or the TypeScript LSP? See [`evmts/tevm-bundler`](https://github.com/evmts/tevm-bundler) ([bundler.tevm.sh](https://bundler.tevm.sh)).
 
@@ -11,8 +11,10 @@ Rust + N-API bindings that expose Foundry's multi-language compiler stack (**Sol
 
 The [Zig module](libs/compiler/zig/README.md) compiles Solidity, Solidity AST,
 Yul and Vyper directly with local compiler binaries. It also edits Solidity ASTs. Try `zig build example`
-with Zig 0.17.1 and solc 0.8.30 on PATH. This is an opt-in migration path.
-The Node and Bun package still ships the Rust implementation.
+with Zig 0.17.1 and solc 0.8.30 on PATH. The Node and Bun package uses the same Zig implementation. Its existing npm name
+and public classes are unchanged. Rust remains a test and benchmark oracle.
+See the [migration notes](libs/compiler/zig/README.md#migration-and-verification)
+for cache, configuration and toolchain differences.
 
 ## Quick Start
 
@@ -62,7 +64,9 @@ pnpm nx run compiler:post-build
 # Run lint, format check, build, and full test suite
 pnpm all
 
-# Run Rust property-based fuzzing & formal AST/contract invariant suites (512+ cases each)
+# Run Zig tests with solc 0.8.30 and Vyper 0.4.3 on PATH
+zig build test integration --summary all
+# Run the historical Rust property tests (512+ cases each)
 pnpm run test:fuzz
 
 # Run reproducible benchmarks (Solidity compile uncached/cached, AST stitch, edge instrumentation)
@@ -103,7 +107,8 @@ npx skills add evmts/compiler --skill tevm-compiler
 
 | Gate | Reproduce | Scope |
 | --- | --- | --- |
-| Formal and memory audit | `bash scripts/verify.sh` | 14 Lean theorems and 6 Z3 models, source pins, drift injection and 42-module [memory review](MEMORY.md) |
+| Formal and memory audit | `bash scripts/verify.sh` | 14 Lean theorems and 6 Z3 models, source pins, drift injection and 43-module [memory review](MEMORY.md) |
+| Zig implementation | `zig build test integration` | Allocation failures, property tests and live compiler checks |
 | Rust properties | `cargo test --locked` | Tree renumbering, replacement snapshots, instrumentation and contract values |
 | Solidity differential | `node scripts/fuzz.mjs` | Seeded valid and malformed inputs through cached and uncached native builds |
 | Benchmarks | `node bench/run.mjs --json` | Interleaved compile, stitch and instrumentation with output equality, percentiles and IQR |

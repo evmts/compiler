@@ -72,7 +72,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.17.1
       - run: pnpm nx run compiler:build --configuration=production --skip-nx-cache
       - name: Generate release declarations and API reference
         if: matrix.binding == 'linux-x64-gnu'

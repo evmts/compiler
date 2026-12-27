@@ -1,13 +1,13 @@
 # @tevm/compiler-rs
 
-Rust + N-API bindings that expose Foundry's multi-language compiler (Solidity, Yul, Vyper) to JavaScript and Bun runtimes. The package ships with helpers for AST instrumentation, contract state objects with convenient types, and project-aware builds (Foundry, Hardhat, or from a custom root). This allows any project to benefit from Foundry's compiler stack and caching capabilities in a custom structure. This includes caching inline sources.
+Zig bindings for Solidity, Yul and Vyper on Node.js and Bun. The package uses local solc and Vyper binaries, exposes typed artifacts and AST instrumentation, and reads Foundry and Hardhat project layouts. Rust is only needed for the historical comparison suite.
 
 ## Quick Start
 
 1. **Install toolchains**
    - Node.js 22 or later and pnpm 12.30.1
    - Bun 1.4.5 for the JavaScript integration suite
-   - Rust stable with `rustfmt` and `clippy`
+   - Zig 0.17.1 and solc 0.8.30 on PATH for native tests
    - Install `solc` 0.8.29 and 0.8.30 with `svm install 0.8.29` and `svm install 0.8.30`. Once the bindings are built, `Compiler.installSolcVersion(version)` also installs them.
    - Install `vyper` 0.4.3 on your `PATH` for the full suite. The Solidity and Yul APIs can run without it.
 2. **Install dependencies**
@@ -27,6 +27,12 @@ Rust + N-API bindings that expose Foundry's multi-language compiler (Solidity, Y
    pnpm all                        # lint, format check, build, and test
    pnpm bench                      # uncached and warm-cache compilation timings
    ```
+
+## Migration from the Rust binding
+
+The package keeps its name and five JavaScript classes. The compiler bridge uses Zig and stable Node-API calls. Use a trusted project directory and compiler installation. The default in-memory cache holds one complete successful request per instance. Inline Solidity in synthetic projects also writes the source and a standard JSON artifact under `.tevm`. Existing Foundry caches are left alone. New instances compile afresh.
+
+Foundry projects use the default TOML profile. Hardhat projects read the newest build-info JSON and do not execute JavaScript configuration. Project builds use one installed compiler version. Supply all files for a hermetic source map. Use `compileProject` to resolve filesystem dependencies, which bypass the memory cache. See the [native API guide](https://github.com/evmts/compiler/blob/main/libs/compiler/zig/README.md) for limits and verification.
 
 ## Usage
 
@@ -73,7 +79,7 @@ With caching enabled, synthetic projects store inline inputs under `.tevm/virtua
 import { Compiler } from '@tevm/compiler-rs'
 import { join } from 'node:path'
 
-// Reuse foundry.toml configuration, remappings, and cache directories.
+// Read the default foundry.toml profile and remappings.
 const foundryRoot = join(process.cwd(), 'projects', 'foundry-sample')
 const foundryCompiler = Compiler.fromFoundryRoot(foundryRoot, {
 	solcVersion: '0.8.30',
@@ -117,7 +123,7 @@ const ast = new Ast({
 
 const stitched = ast.sourceUnit() // SourceUnit ready for compilation
 
-// Compile the instrumented AST (this will reuse the cached output from validate() if not invalidated)
+// Compile the instrumented AST
 const compiled = ast.compile()
 // which is exactly the same as:
 const compiler = new Compiler({ solcVersion: '0.8.30' })
@@ -195,7 +201,7 @@ pnpm nx run compiler:build
 # Copy curated types, generate llms.txt, type-check declarations
 pnpm nx run compiler:post-build
 
-# Execute Rust tests, Bun specs, TypeScript assertions, and the Node.js smoke tests
+# Execute Zig tests, Bun specs, TypeScript assertions, and the Node.js smoke tests
 pnpm nx run compiler:test
 ```
 
@@ -205,7 +211,7 @@ Useful sub-targets:
 - `pnpm nx run compiler:test:js` – Bun specs in `test/**/*.spec.ts`.
 - `pnpm nx run compiler:test:typecheck` – Validates the published `.d.ts` surface.
 - `pnpm nx run compiler:test:e2e` – Loads the package entry point from Node.js and checks AST compilation and project caching.
-- `pnpm nx run compiler:lint` / `:format` – Run check-only Biome, Clippy, and Rust formatting targets. Use `cargo fmt --all` and `pnpm exec biome format --write libs/compiler` to apply formatting.
+- `pnpm nx run compiler:lint` / `:format` – Check Biome and Zig formatting. Use `zig fmt libs/compiler/zig` and `pnpm exec biome format --write libs/compiler` to apply formatting.
 - `pnpm bench` – Compiles two Solidity fixtures with caching disabled and with a warm cache, checks bytecode consistency, and reports the mean time per operation.
 
 ## What Lives Here
@@ -223,7 +229,7 @@ Useful sub-targets:
 - `new Compiler(options)` compiles inline sources or AST units. `.fromFoundryRoot`, `.fromHardhatRoot`, and `.fromRoot` bootstrap project-aware compilers.
 - `compileSource(s)`, `compileFiles`, `compileProject`, `compileContract` return `CompileOutput` snapshots with structured diagnostics, contract wrappers, and standard JSON.
 - `Ast` instances parse Solidity sources, inject fragment sources or AST objects (`injectShadow`), expose internal members, and emit unique-ID `SourceUnit`s ready for compilation.
-- `Contract` wrappers (available in JS and Rust) provide `.withAddress`, `.withCreationBytecode`, `.withDeployedBytecode`, and `.toJson()` for ergonomic artifact manipulation.
+- `Contract` wrappers provide `.withAddress`, `.withCreationBytecode`, `.withDeployedBytecode`, and `.toJson()` for ergonomic artifact manipulation.
 
 ## Release Status
 

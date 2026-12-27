@@ -1,11 +1,11 @@
 ---
 name: tevm-compiler
-description: Use when compiling Solidity, Yul or Vyper from Node.js or Bun with the Rust and N-API compiler in evmts/compiler (the Compiler, Ast, Contract and CompileOutput classes), or when code imports @tevm/compiler and expects that API. Start here - the npm package named @tevm/compiler is a different library, and this project uses @tevm/compiler-rs.
+description: Use when compiling Solidity, Yul or Vyper from Node.js or Bun with the Zig and Node-API compiler in evmts/compiler (the Compiler, Ast, Contract and CompileOutput classes), or when code imports @tevm/compiler and expects that API. Start here - the npm package named @tevm/compiler is a different library, and this project uses @tevm/compiler-rs.
 ---
 
 # evmts/compiler
 
-Rust and N-API bindings that give Node.js and Bun Foundry's compiler stack: Solidity, Yul and Vyper, project-aware caching, AST instrumentation and typed contract artifacts.
+Zig and Node-API bindings that give Node.js and Bun access to local compilers for Solidity, Yul and Vyper, project-aware caching, AST instrumentation and typed contract artifacts.
 
 ## Step 0: check which package you have
 
@@ -16,13 +16,13 @@ Use `import { Compiler } from '@tevm/compiler-rs'` after publication. Check avai
 | Version | `1.0.0-next.148` on 2026-12-07 | `@tevm/compiler-rs` 0.0.0 |
 | Source | `evmts/tevm-monorepo`, `bundler-packages/compiler` | `libs/compiler` in this repository |
 | Exports | `resolveArtifacts`, `resolveArtifactsSync` | `Ast`, `CompileOutput`, `Compiler`, `Contract`, `SourceArtifacts` |
-| Runs on | JavaScript and solc-js | a native binary that you build with Rust |
+| Runs on | JavaScript and solc-js | a native binary that you build with Zig |
 
 Run `npm view @tevm/compiler repository.directory`. While it prints `bundler-packages/compiler`, `npm install @tevm/compiler` gives you the bundler helper, and `import { Compiler } from '@tevm/compiler'` finds no `Compiler`. Use a built checkout and import `libs/compiler/build/index.js`.
 
 ## Build the checkout
 
-Needs Rust stable, Node.js 22 or later and pnpm 12.30.1.
+Needs Zig 0.17.1, Node.js 22 or later and pnpm 12.30.1.
 
 ```bash
 pnpm install --frozen-lockfile

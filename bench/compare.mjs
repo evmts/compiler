@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Compiler } from '../libs/compiler/build/index.js'
+import { createRequire } from 'node:module'
+const { Compiler } = createRequire(import.meta.url)('../zig-out/oracle/rust.node')
 
 const smoke = process.argv.includes('--smoke')
 const differential = process.argv.includes('--differential')

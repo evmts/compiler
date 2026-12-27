@@ -25,6 +25,10 @@ jobs:
 
       - uses: ./.github/actions/setup
 
+      - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.17.1
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -58,6 +62,13 @@ jobs:
           }
           install_solc 0.8.29 ab55807c 18d418a40dc04d17656b1b5c8a7b35cfbab8942b51f38d005d5b59e8aa6637e0
           install_solc 0.8.30 73712a01 f3e987dc6ecebd4bd350c48edcbc320b46cf9e3109bd3fc3d88f1acaf4c428f7
+
+          mkdir -p "$RUNNER_TEMP/solc-bin"
+          ln -s "$HOME/.svm/0.8.30/solc-0.8.30" "$RUNNER_TEMP/solc-bin/solc"
+          echo "$RUNNER_TEMP/solc-bin" >> "$GITHUB_PATH"
+
+      - name: Check the historical Rust oracle
+        run: cargo fmt --all -- --check && cargo clippy --locked --all-targets && cargo test --locked
 
       - name: Lint, format check, build, and test
         run: pnpm all

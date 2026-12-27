@@ -10,7 +10,7 @@ export function checkPackage(dir, version) {
 	const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
 	assert.equal(manifest.name, '@tevm/compiler-rs')
 	assert.equal(manifest.version, version)
-	for (const file of ['index.js', 'index.d.ts', ...bindings.map((platform) => `compiler.${platform}.node`)]) {
+	for (const file of ['index.js', 'index.d.ts', 'native.cjs', 'install.cjs', ...bindings.map((platform) => `compiler.${platform}.node`)]) {
 		const path = join(dir, 'build', file)
 		const stat = statSync(path)
 		assert.ok(stat.isFile() && stat.size > 0, `Missing or empty ${path}`)

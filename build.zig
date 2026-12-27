@@ -40,6 +40,38 @@ pub fn build(b: *std.Build) void {
     });
     b.step("example", "Compile the Answer contract").dependOn(&b.addRunArtifact(example).step);
 
+    const binding = b.addLibrary(.{
+        .name = "tevm-compiler",
+        .linkage = .dynamic,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("libs/compiler/zig/napi.zig"),
+            .imports = &.{.{ .name = "tevm_compiler", .module = mod }},
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
+    });
+    binding.linker_allow_shlib_undefined = true;
+    if (target.result.os.tag == .windows and target.result.cpu.arch == .x86_64) {
+        const dlltool = b.addSystemCommand(&.{ "zig", "dlltool", "-m", "i386:x86-64", "-d" });
+        dlltool.addFileArg(b.path("libs/compiler/bindings/node.def"));
+        dlltool.addArg("-l");
+        binding.root_module.addObjectFile(dlltool.addOutputFileArg("node.lib"));
+    }
+    const machine = if (target.result.cpu.arch == .aarch64) "arm64" else "x64";
+    const platform = switch (target.result.os.tag) {
+        .macos => b.fmt("darwin-{s}", .{machine}),
+        .linux => b.fmt("linux-{s}-gnu", .{machine}),
+        .windows => "win32-x64-msvc",
+        else => "unsupported",
+    };
+    const node = b.step("node", "Build the native Node/Bun binding");
+    node.dependOn(&b.addInstallFile(binding.getEmittedBin(), b.fmt("node/compiler.{s}.node", .{platform})).step);
+
+    node.dependOn(&b.addInstallFile(b.path("libs/compiler/bindings/index.cjs"), "node/index.js").step);
+    node.dependOn(&b.addInstallFile(b.path("libs/compiler/bindings/install.cjs"), "node/install.cjs").step);
+
+    node.dependOn(&b.addInstallFile(b.path("libs/compiler/bindings/native.cjs"), "node/native.cjs").step);
     const probe = b.addExecutable(.{
         .name = "compiler-probe",
         .root_module = b.createModule(.{

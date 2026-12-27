@@ -70,10 +70,18 @@ const b = out.contract("B.sol", "B") orelse return error.MissingContract;
 
 ## Migration and verification
 
-Keep the existing Node/Bun entry point for JavaScript callers during
-the migration. The native API uses a separate in-memory cache and leaves
-existing project artifacts untouched. The Zig
-module has no npm release yet. Switching back leaves no persistent state.
+Use `zig build node` for the Node-API module and JavaScript classes under
+`zig-out/node`. Use `pnpm nx run compiler:post-build` for the package with
+declarations. The native library is independent of Node. The optional
+Node binding uses libc, N-API and a separate worker for release downloads.
+It forwards PATH and HOME to compiler processes on Unix.
+
+The JS package preserves the original npm name and defaults to Zig. The
+in-memory cache is per compiler. Synthetic inline Solidity builds also write
+their virtual source, a standard JSON snapshot under `.tevm/out/tevm-zig`
+and an index if no cache file exists. They never consume old disk caches.
+Use `cacheEnabled: false` for ephemeral builds or `noArtifacts: true` to
+suppress these writes. The Rust bridge is built separately for comparisons.
 Remove the checkout's Zig output and local cache with `rm -rf zig-out .zig-cache zig-pkg`
 when finished.
 
@@ -98,7 +106,7 @@ binary. In CI the existing Rust debug build serves as the correctness oracle.
 Use a release build for timing.
 
 ```sh
-pnpm nx run compiler:build:production
+node scripts/build-oracle.mjs
 zig build probe -Doptimize=ReleaseFast
 TEVM_SOLC="$HOME/.svm/0.8.30/solc-0.8.30" node bench/compare.mjs --differential
 TEVM_SOLC="$HOME/.svm/0.8.30/solc-0.8.30" node bench/compare.mjs > timings.json
@@ -116,7 +124,7 @@ Use `--smoke` only to check that the harness works.
 
 ## Solidity ASTs
 
-Use a parse-only AST to edit declarations and instrument control flow.
+Targets receive semantic analysis. Fragments use parse-only mode to allow references to the target.
 Pass the same compiler through the sequence to keep solc selection fixed.
 
 ```zig

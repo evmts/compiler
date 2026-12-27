@@ -9,5 +9,5 @@
             .hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc",
         },
     },
-    .paths = .{ "build.zig", "build.zig.zon", "libs/compiler/zig", "LICENSE", "README.md" },
+    .paths = .{ "build.zig", "build.zig.zon", "libs/compiler/zig", "libs/compiler/bindings", "LICENSE", "README.md" },
 }

@@ -322,3 +322,15 @@ test "remapped external libraries are always read from disk after a dependency c
     try t.expect(!after.cache_hit);
     try t.expect(!std.mem.eql(u8, before.contracts[0].deployed_bytecode.?.bytes, after.contracts[0].deployed_bytecode.?.bytes));
 }
+
+test "constructor visibility survives target analysis and fragment injection" {
+    var compiler = Compiler.init(t.allocator, t.io, .{});
+    defer compiler.deinit();
+    var ast = try tevm.Ast.fromSource(&compiler, "contract C { uint counter; constructor() { counter = 1; } }");
+    defer ast.deinit();
+    try ast.injectShadowAtEdges(&compiler, "constructor", .{ .after = &.{"counter += 1;"} });
+    var output = try ast.compile(&compiler, .{});
+    defer output.deinit();
+    try expectSuccess(output);
+    try t.expect(output.contracts[0].creation_bytecode.?.bytes.len != 0);
+}

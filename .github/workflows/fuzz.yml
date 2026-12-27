@@ -31,5 +31,6 @@ jobs:
       - run: pnpm nx run compiler:build
       - run: node scripts/fuzz.mjs
       - run: zig build probe -Doptimize=ReleaseFast
+      - run: node scripts/build-oracle.mjs --debug
       - run: node bench/compare.mjs --differential
       - run: node bench/compare.mjs --smoke
