@@ -105,7 +105,7 @@ pub fn Compiler(comptime config: Config) type {
             for (sources) |source| size +|= source.path.len +| source.content.len;
             if (size > config.max_input_bytes) return error.InputTooLarge;
             const a = self.allocator;
-            const request = try Input.encode(a, language, sources, settings);
+            const request = try @import("Compatibility.zig").encode(a, language, sources, settings, self.options.solc_version);
             var retained = false;
             defer if (!retained) a.free(request);
             if (request.len > config.max_input_bytes) return error.InputTooLarge;

@@ -53,6 +53,10 @@ const b = out.contract("B.sol", "B") orelse return error.MissingContract;
   with a complete backend settings object. Missing fields use compiler
   defaults. The typed options support optimizer, EVM version, IR pipeline,
   remappings, metadata hash and parse-only output.
+- Set `Options.solc_version` to the trusted compiler release to apply the
+  Foundry 0.19.5 compatibility rules for supported EVM versions and optional
+  settings. Node selects this from the installed version. Yul drops Solidity
+  remappings before encoding. Cache keys reflect the resulting input.
 - Zig errors report invalid requests, I/O failures or malformed responses.
   Inspect `out.diagnostics` and `out.hasCompilerErrors()` for source failures.
   Contracts are identified by source and name. Missing fields and unlinked
@@ -188,7 +192,12 @@ use canonical syntax signatures, so replacing `get(uint)` preserves
 `get(address)`. Other named declarations match on kind and name.
 
 Edge instrumentation inserts hooks on entry, immediately before explicit
-returns and at fallthrough. It rejects inline assembly in the target body.
+returns and at fallthrough. Entry snippets are included when looking for
+returns. For compatibility with the original AST shape a final hook is
+present even after an unconditional return. Each copy that declares a
+local gets a separate scope. Selectors can be bare names, signatures,
+or special declarations such as `constructor(uint)`, `receive()` and
+`fallback()`. Inline assembly in the target body is rejected.
 A hook runs before the return expression is evaluated. Reverts and external
 failures have no exit hook. Use a full signature for overloaded functions.
 `exposeInternalVariables` and `exposeInternalFunctions` accept an optional
@@ -240,8 +249,10 @@ project configuration. Such results bypass the memory cache.
 
 Use `Solc.isInstalled(allocator, io, svm_root, "0.8.30")` to check a trusted
 SVM directory. `Solc.install` takes the same arguments. It downloads a missing
-stable release over HTTPS, checks the official manifest's SHA-256 and
-publishes it without overwriting existing files. Existing executables are
+stable release over HTTPS, verifies its SHA-256 against the release manifest,
+and publishes it without overwriting existing files. For Linux ARM64 versions
+before 0.8.31 it uses the same pinned community build archive as svm-rs 0.5.22.
+Newer ARM64 releases use the official Solidity manifest. Existing executables are
 trusted. `Solc.executable` takes the allocator, root and version and returns
 a caller-owned path to pass to `Options.solc`. Retain the path until
 compiler destruction. Builds never perform implicit installs.

@@ -8,7 +8,23 @@ const { Worker } = require('node:worker_threads')
 const create = require('./native.cjs')
 const env = () => ({ home: homedir(), path: process.env.PATH ?? '' })
 const tools = create(JSON.stringify(env()))
-const svm = () => join(homedir(), '.svm')
+// Follow svm-rs. An existing legacy directory always wins.
+function svm() {
+	const home = homedir()
+	const legacy = join(home, '.svm')
+	const { existsSync } = require('node:fs')
+	if (existsSync(legacy)) return legacy
+	const xdg = process.env.XDG_DATA_HOME
+	const data =
+		process.platform === 'darwin'
+			? join(home, 'Library', 'Application Support')
+			: process.platform === 'win32'
+				? process.env.APPDATA
+				: xdg && require('node:path').isAbsolute(xdg)
+					? xdg
+					: join(home, '.local', 'share')
+	return data && existsSync(data) ? join(data, 'svm') : legacy
+}
 const clone = structuredClone
 // Only module-private state may share subtrees. All values exposed by a
 // getter or snapshot cross a copy boundary, including byte arrays.
@@ -17,6 +33,8 @@ const present = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) =
 const map = (obj, f) => Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, f(v, k)]))
 const mixed = 'compileSources does not support mixing inline source strings with AST entries in the same call.'
 const messages = {
+	FragmentContractNotFound:
+		"Failed to locate fragment contract: Parse failed: Fragment contract '__AstFragment' not found",
 	InvalidSolidity: 'Analysis of the AST failed',
 	EmptyHooks: 'injectShadowAtEdges requires a `before` and/or `after` snippet.',
 	AmbiguousFunction: 'Function name is ambiguous. Please provide a full function signature.',
@@ -33,8 +51,9 @@ function call(session, req) {
 		return JSON.parse(session(JSON.stringify(req)))
 	} catch (err) {
 		let message = messages[err.code]
+		if (req.op === 'hex') message = `Invalid hex-encoded bytecode: ${err.message}`
 		if (err.code === 'InvalidCompilerVersion') {
-			message = `Failed to parse solc version: unexpected character '${req.target[0]}' while parsing major version number`
+			message = `Failed to parse solc version: unexpected character '${req.target?.[0] ?? ''}' while parsing major version number`
 		}
 		if (err.code === 'FileNotFound' && req.op === 'files') {
 			const missing = req.files.find((file) => !require('node:fs').existsSync(file))
@@ -44,16 +63,17 @@ function call(session, req) {
 			message =
 				req.op === 'contract'
 					? `No contract found for ${req.target}`
-					: req.fragment_ast
-						? "Failed to locate fragment contract: Parse failed: Fragment contract '__AstFragment' not found"
-						: `Invalid contract structure: Contract '${req.name}' not found`
+					: `Invalid contract structure: Contract '${req.name}' not found`
 		}
 		if (!message) throw err
 		throw Object.assign(new Error(message, { cause: err }), { code: err.code })
 	}
 }
 
+const severityLevel = { error: 0, warning: 1, info: 2, information: 2 }
 function checkOptions(opts) {
+	if (opts.compilerSeverity != null && !Object.hasOwn(severityLevel, opts.compilerSeverity.toLowerCase()))
+		throw new Error(`Unsupported compiler severity filter "${opts.compilerSeverity}"`)
 	const settings = opts.solcSettings
 	if (settings !== undefined && (!settings || typeof settings !== 'object' || Array.isArray(settings))) {
 		throw new TypeError('solcSettings override must be provided as an object.')
@@ -102,6 +122,8 @@ function settings(opts, language, requireAst = false) {
 		const { cborMetadata, ...fields } = extra.metadata
 		extra.metadata = cborMetadata === undefined ? fields : { ...fields, appendCBOR: cborMetadata }
 	}
+	if (!requireAst && extra.stopAfter === 'parsing' && extra.outputSelection == null)
+		extra.outputSelection = { '*': { '': ['ast'] } }
 	if (!Object.values(extra.outputSelection ?? {}).some((group) => Object.values(group).some((items) => items.length))) {
 		extra.outputSelection = {
 			'*': {
@@ -245,7 +267,10 @@ class Compiler {
 			options.solcSettings = { ...options.solcSettings, remappings: opts.remappings }
 		const language = req.language ?? (req.op === 'files' ? 'solidity' : options.language) ?? 'solidity'
 		const canReuse = session === this.#session && req.op === 'compile'
-		const memo = canReuse ? this.#memo : undefined
+		const memo =
+			canReuse && this.#memo?.severity === options.compilerSeverity && this.#memo?.ignored === options.ignoredErrorCodes
+				? this.#memo
+				: undefined
 		const response = call(session, {
 			...req,
 			settings: settings(options, language),
@@ -260,7 +285,13 @@ class Compiler {
 			language,
 			select: req.op === 'contract' ? req.target : undefined,
 		})
-		if (canReuse && response.token != null) this.#memo = { token: response.token, output }
+		if (canReuse && response.token != null)
+			this.#memo = {
+				token: response.token,
+				output,
+				severity: options.compilerSeverity,
+				ignored: options.ignoredErrorCodes?.length ? [...options.ignoredErrorCodes] : undefined,
+			}
 		return output
 	}
 	compileSource(target, opts) {
@@ -304,7 +335,8 @@ class Compiler {
 		const level = opts?.loggingLevel ?? this.#options.loggingLevel
 		if (level === 'info') console.log('compiling filesystem sources', files)
 		try {
-			return this.#run({ op: 'files', files, language: opts?.language, override: !!opts?.language }, opts)
+			const language = opts?.language
+			return this.#run({ op: 'files', files, language, override: !!language }, opts)
 		} catch (err) {
 			if (level && level !== 'silent') console.error('failed to read source file', err.message)
 			throw err
@@ -324,6 +356,7 @@ function checkAstLanguage(opts) {
 }
 
 class Ast {
+	#defaults
 	#compiled
 	#options
 	#session
@@ -332,14 +365,29 @@ class Ast {
 		checkAstLanguage(opts)
 		this.#options = clone(opts)
 		this.#session = open(opts)
+		this.#defaults = { options: this.#options, session: this.#session }
 	}
 	#edit(op, request, opts) {
 		if (op !== 'parse' && !this.#unit) throw new Error('Ast has no target AST. Call from_source first.')
-		const options = { ...this.#options, ...present(opts ?? {}) }
+		const parse = op === 'parse'
+		const base = parse ? this.#defaults.options : this.#options
+		const options = {
+			...base,
+			...present(opts ?? {}),
+			solcSettings: mergeSettings(base.solcSettings, opts?.solcSettings),
+		}
 		checkAstLanguage(options)
-		const session = opts?.solcVersion ? open(options) : this.#session
+		const session = opts?.solcVersion ? open(options) : parse ? this.#defaults.session : this.#session
 		const unit = call(session, {
 			op,
+			settings:
+				parse && options.solcSettings
+					? settings(
+							{ ...options, solcSettings: { ...options.solcSettings, outputSelection: { '*': { '': ['ast'] } } } },
+							'solidity',
+							true,
+						)
+					: undefined,
 			name: options.instrumentedContract,
 			strategy: options.resolveConflictStrategy,
 			ast: op === 'parse' ? undefined : JSON.stringify(this.#unit),
@@ -347,13 +395,18 @@ class Ast {
 		})
 		if (unit.parseError)
 			throw Object.assign(new Error(`Analysis of the AST failed: ${unit.parseError}`), { code: 'InvalidSolidity' })
+		if (parse) {
+			this.#options = clone(options)
+			this.#session = session
+		}
 		this.#compiled = undefined
 		this.#unit = unit
 		return this
 	}
 	fromSource(source, opts) {
 		if (typeof source !== 'string') return this.#edit('parse', { ast: JSON.stringify(source) }, opts)
-		if ((opts?.loggingLevel ?? this.#options.loggingLevel) === 'info') console.log('loading AST from source text')
+		if ((opts?.loggingLevel ?? this.#defaults.options.loggingLevel) === 'info')
+			console.log('loading AST from source text')
 		return this.#edit('parse', { target: source }, opts)
 	}
 	injectShadow(fragment, opts) {
@@ -485,7 +538,14 @@ class Contract {
 			)
 	}
 	static fromSolcContractOutput(name, value) {
-		return new Contract(snapshot(name, typeof value === 'string' ? JSON.parse(value) : value))
+		if (typeof value === 'string') {
+			try {
+				value = JSON.parse(value)
+			} catch (cause) {
+				throw new Error(`Failed to parse contract JSON: ${cause.message}`, { cause })
+			}
+		}
+		return new Contract(snapshot(name, value))
 	}
 	withAddress(address) {
 		if (contractLogging === 'info') console.log('setting contract address')
@@ -620,6 +680,16 @@ class CompileOutput {
 		const { raw = {}, selected, cacheHit, project, virtual, language } = response
 		const vyper = (language ?? opts.language) === 'vyper'
 		this.#diagnostics = (raw.errors ?? []).map(vyper ? vyperDiagnostic : diagnostic)
+		if (opts.compilerSeverity != null || opts.ignoredErrorCodes?.length) {
+			const threshold = severityLevel[opts.compilerSeverity?.toLowerCase() ?? 'info']
+			const ignored = new Set(opts.ignoredErrorCodes)
+			// Warnings may be suppressed. Never report a failed compile as successful.
+			this.#diagnostics = this.#diagnostics.filter(
+				(item) =>
+					item.severity === 'error' ||
+					(!ignored.has(item.errorCode) && (severityLevel[item.severity] ?? 2) <= threshold),
+			)
+		}
 		if (vyper && raw.errors)
 			raw.errors = raw.errors.map(({ message, formattedMessage, severity, sourceLocation }) =>
 				present({

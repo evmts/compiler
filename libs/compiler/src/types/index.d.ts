@@ -7,8 +7,8 @@ export declare class Ast {
    */
   constructor(options?: AstConfigOptions | undefined)
   /**
-   * Parse Solidity source into an AST using the configured solc version. When no
-   * `instrumentedContract` is provided, later operations apply to all contracts in the file.
+   * Load an AST. Options are retained by this unit until the next successful fromSource call.
+   * With no target name, visibility edits cover all contracts and shadow edits target the last.
    */
   fromSource(target: string | object, options?: AstConfigOptions | undefined): this
   /**
@@ -111,8 +111,8 @@ export declare class Compiler {
    */
   compileSources<TSources extends Record<string, string | object> = Record<string, string | object>>(sources: TSources, options?: CompilerConfigOptions | undefined): CompileOutput<true, Extract<keyof TSources, string>[]> | CompileOutput<false, Extract<keyof TSources, string>[]>
   /**
-   * Compile concrete files on disk. Language is inferred from extensions unless the
-   * overrides provide an explicit compiler language.
+   * Compile files using the canonical extension or the per-call language override.
+   * The constructor language is ignored. Serialized ASTs retain their own input type.
    */
   compileFiles<TFilePaths extends readonly string[] = readonly string[]>(paths: TFilePaths, options?: CompilerConfigOptions | undefined): CompileOutput<true, TFilePaths> | CompileOutput<false, TFilePaths>
   /**
@@ -315,8 +315,8 @@ export interface CompilerConfigOptions {
    */
   allowPaths?: string[] | undefined
   /**
-   * Extra include directories resolved before compilation. Entries are canonicalised relative to
-   * the compiler's working directory before use.
+   * Extra include directories resolved relative to the project root. For a standalone compiler
+   * this is the working directory at construction time.
    */
   includePaths?: string[] | undefined
   /**
@@ -326,7 +326,7 @@ export interface CompilerConfigOptions {
   libraryPaths?: string[] | undefined
   /** Solidity remappings applied to the compilation (`prefix=path` format). Empty by default. */
   remappings?: string[] | undefined
-  /** Error codes that should be ignored (e.g. `1878`). Defaults to an empty list. */
+  /** Nonfatal diagnostic codes to hide (e.g. `1878`). Compiler errors are always reported. */
   ignoredErrorCodes?: number[] | undefined
   /**
    * Files or directories excluded from compilation. Paths are canonicalised before being
@@ -334,8 +334,8 @@ export interface CompilerConfigOptions {
    */
   ignoredPaths?: string[] | undefined
   /**
-   * Lowest severity level to surface (`"error"`, `"warning"`, or `"info"`). Defaults to
-   * `"error"` which hides warnings.
+   * Lowest severity level to surface (`"error"`, `"warning"`, or `"info"`). By default
+   * all diagnostics are visible. Raw compiler output is unaffected.
    */
   compilerSeverity?: string | undefined
   /**

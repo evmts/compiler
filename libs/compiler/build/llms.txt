@@ -74,6 +74,8 @@
     
     Inline Solidity in synthetic projects writes the source and a standard JSON artifact under `.tevm`. Project and single-contract builds publish per-contract JSON in the project's `artifacts/tevm-zig` subdirectory. Cache hits restore missing or changed artifacts and preserve identical files. Set `buildInfoEnabled` to include the input, output, version and build ID in a separate build record. Set `noArtifacts` to suppress all disk writes. The native cache and artifact formats are specific to this package.
     
+    Relative `includePaths` and `libraryPaths` resolve from the project root. Relative `allowPaths` use the calling process's working directory. The bridge looks for `~/.svm` first, then the platform data directory used by svm-rs. Linux ARM64 uses the pinned svm-rs community builds through solc 0.8.30 and official releases from 0.8.31 onward.
+    
     Foundry projects use the default TOML profile. Hardhat projects read the newest build-info JSON and do not execute JavaScript configuration. Project builds use one installed compiler version. Supply all files for a hermetic source map. Use `compileProject` to resolve filesystem dependencies, which bypass the memory cache. See the [native API guide](https://github.com/evmts/compiler/blob/main/libs/compiler/zig/README.md) for limits and verification.
     
     ## Usage
@@ -305,8 +307,8 @@
        */
       constructor(options?: AstConfigOptions | undefined)
       /**
-       * Parse Solidity source into an AST using the configured solc version. When no
-       * `instrumentedContract` is provided, later operations apply to all contracts in the file.
+       * Load an AST. Options are retained by this unit until the next successful fromSource call.
+       * With no target name, visibility edits cover all contracts and shadow edits target the last.
        */
       fromSource(target: string | object, options?: AstConfigOptions | undefined): this
       /**
@@ -409,8 +411,8 @@
        */
       compileSources<TSources extends Record<string, string | object> = Record<string, string | object>>(sources: TSources, options?: CompilerConfigOptions | undefined): CompileOutput<true, Extract<keyof TSources, string>[]> | CompileOutput<false, Extract<keyof TSources, string>[]>
       /**
-       * Compile concrete files on disk. Language is inferred from extensions unless the
-       * overrides provide an explicit compiler language.
+       * Compile files using the canonical extension or the per-call language override.
+       * The constructor language is ignored. Serialized ASTs retain their own input type.
        */
       compileFiles<TFilePaths extends readonly string[] = readonly string[]>(paths: TFilePaths, options?: CompilerConfigOptions | undefined): CompileOutput<true, TFilePaths> | CompileOutput<false, TFilePaths>
       /**
@@ -613,8 +615,8 @@
        */
       allowPaths?: string[] | undefined
       /**
-       * Extra include directories resolved before compilation. Entries are canonicalised relative to
-       * the compiler's working directory before use.
+       * Extra include directories resolved relative to the project root. For a standalone compiler
+       * this is the working directory at construction time.
        */
       includePaths?: string[] | undefined
       /**
@@ -624,7 +626,7 @@
       libraryPaths?: string[] | undefined
       /** Solidity remappings applied to the compilation (`prefix=path` format). Empty by default. */
       remappings?: string[] | undefined
-      /** Error codes that should be ignored (e.g. `1878`). Defaults to an empty list. */
+      /** Nonfatal diagnostic codes to hide (e.g. `1878`). Compiler errors are always reported. */
       ignoredErrorCodes?: number[] | undefined
       /**
        * Files or directories excluded from compilation. Paths are canonicalised before being
@@ -632,8 +634,8 @@
        */
       ignoredPaths?: string[] | undefined
       /**
-       * Lowest severity level to surface (`"error"`, `"warning"`, or `"info"`). Defaults to
-       * `"error"` which hides warnings.
+       * Lowest severity level to surface (`"error"`, `"warning"`, or `"info"`). By default
+       * all diagnostics are visible. Raw compiler output is unaffected.
        */
       compilerSeverity?: string | undefined
       /**
@@ -1348,6 +1350,20 @@
       			}
       		}
       	`
+      
+      	test('runs the exit hook once even when the entry hook returns early', async () => {
+      		const source = 'contract Early { uint public trace; function f(uint x) external returns (uint) { return x; } }'
+      		const c = await install(
+      			compileContract(source, 'Early', {
+      				selector: 'f(uint256)',
+      				hooks: { before: 'if (x == 0) return 7;', after: 'trace++;' },
+      			}),
+      		)
+      		expect(await c.call('f', 0n)).toEqual({ data: 7n, reverted: false })
+      		expect(await c.read('trace')).toBe(1n)
+      		expect(await c.call('f', 5n)).toEqual({ data: 5n, reverted: false })
+      		expect(await c.read('trace')).toBe(2n)
+      	}, 30_000)
       
       	test('after hooks see before locals and parameters, and a failed check rolls the call back', async () => {
       		const token = await install(
@@ -2603,9 +2619,7 @@
       		expect([...parsingOnlyContracts, ...parsingOnlyExtra]).toHaveLength(0)
       		expect(parsingOnly.hasCompilerErrors()).toBe(true)
       		expect(parsingOnly.errors).toBeDefined()
-      		expect(parsingOnly.errors?.[0]?.message).toMatchInlineSnapshot(
-      			`"Requested output selection conflicts with "settings.stopAfter"."`,
-      		)
+      		expect(parsingOnly.errors?.[0]?.message).toMatchInlineSnapshot(`"Expected ';' but got '}'"`)
       
       		const parsingOnlyCorrect = compiler.compileSource(INLINE_SOURCE, {
       			solcSettings: {

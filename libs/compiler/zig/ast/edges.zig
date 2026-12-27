@@ -21,7 +21,16 @@ pub fn fragment(a: Allocator, selector: String, hooks: Hooks) ![]u8 {
     const w = &buf.writer;
     if (std.mem.findScalar(u8, selector, '(') != null) {
         if (selector[selector.len - 1] != ')') return error.InvalidSelector;
-        try w.print("function {s} external {{}}\n", .{selector});
+        const start = std.mem.findScalar(u8, selector, '(').?;
+        const name = std.mem.trim(u8, selector[0..start], " \t");
+        const args = selector[start..];
+        if (std.ascii.eqlIgnoreCase(name, "constructor")) {
+            try w.print("constructor{s} {{}}\n", .{args});
+        } else if (std.ascii.eqlIgnoreCase(name, "fallback")) {
+            try w.print("fallback{s} external {{}}\n", .{args});
+        } else if (std.ascii.eqlIgnoreCase(name, "receive")) {
+            try w.print("receive{s} external payable {{}}\n", .{args});
+        } else try w.print("function {s} external {{}}\n", .{selector});
     }
     for ([_][]const String{ hooks.before, hooks.after }, [_]String{ "__before", "__after" }) |snippets, name| {
         try w.print("function {s}() internal {{\n", .{name});
@@ -126,18 +135,22 @@ const Edit = struct {
         }
     }
 
-    /// One linear pass per block. Never walk newly inserted hooks, which
-    /// may themselves contain returns. Only the function body gets a tail.
+    fn appendStatement(self: Edit, out: *std.json.Array, statement: Value) !void {
+        if (self.after.len != 0) {
+            if (tree.is(statement, "Return")) try self.insert(out, self.after) else try self.descend(statement);
+        }
+        try out.append(statement);
+    }
+
+    /// Entry statements can return early too. Walk them and the original
+    /// body exactly once. Never descend into generated exit hooks.
     fn instrument(self: Edit, block: Value, before: []const Value, tail: bool) anyerror!void {
         const statements = try tree.list(block, "statements");
         var out = try std.json.Array.initCapacity(self.a, statements.items.len + before.len + self.after.len);
-        try self.insert(&out, before);
-        for (statements.items) |statement| {
-            if (self.after.len != 0) {
-                if (tree.is(statement, "Return")) try self.insert(&out, self.after) else try self.descend(statement);
-            }
-            try out.append(statement);
+        for (before) |statement| {
+            try self.appendStatement(&out, try self.ids.clone(self.a, statement, &.{}));
         }
+        for (statements.items) |statement| try self.appendStatement(&out, statement);
         if (tail) try self.insert(&out, self.after);
         statements.* = out;
     }

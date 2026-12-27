@@ -153,6 +153,16 @@ theorem immediately_before_return (front suffix : List Bool) :
     edges (front ++ true :: suffix) = edges front ++ none :: some true :: edges suffix := by
   rw [edges_append, edges]
 
+/-- Early returns in the entry hook and original function both trigger exit hooks. -/
+theorem entry_and_body_coverage (entry body : List Bool) :
+    (edges (entry ++ body)).count none = entry.count true + body.count true := by
+  rw [exact_exit_coverage, List.count_append]
+
+theorem entry_return_precedes_body (front suffix body : List Bool) :
+    edges ((front ++ true :: suffix) ++ body) =
+      edges front ++ none :: some true :: edges (suffix ++ body) := by
+  rw [List.append_assoc, List.cons_append, immediately_before_return]
+
 /- Model response generations independently of serialized keys. An old
    token stays invalid across arbitrarily many intervening replacements. -/
 namespace Generation

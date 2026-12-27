@@ -63,6 +63,7 @@ const BuildInfo = struct {
     input: struct { settings: ?std.json.Value = null } = .{},
 };
 
+io: Io,
 hardhat_settings: ?std.json.Value = null,
 arena: *std.heap.ArenaAllocator,
 layout: Layout,
@@ -126,7 +127,7 @@ pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project
             };
         },
     }
-    if (version) |v| _ = std.SemanticVersion.parse(v) catch return error.InvalidCompilerVersion;
+    if (version) |v| version = try @import("Solc.zig").releaseVersion(v);
     const paths: Paths = .{
         .root = absolute,
         .cache = try path.join(a, &.{ try resolve(a, absolute, profile.cache_path), "solidity-files-cache.json" }),
@@ -140,7 +141,7 @@ pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project
         .allowed_paths = try resolveAll(a, absolute, profile.allow_paths, true),
         .virtual_sources = if (layout == .synthetic) try resolve(a, absolute, ".tevm/virtual-sources") else null,
     };
-    return .{ .arena = arena, .paths = paths, .layout = layout, .settings = settings, .hardhat_settings = standard, .solc_version = version };
+    return .{ .arena = arena, .io = io, .paths = paths, .layout = layout, .settings = settings, .hardhat_settings = standard, .solc_version = version };
 }
 
 pub fn deinit(self: *Project) void {
@@ -258,6 +259,18 @@ pub const SearchPaths = struct {
     ignore: []const String = &.{},
 };
 
+fn canonicalPaths(self: Project, a: Allocator, values: []const String) ![]const String {
+    const result = try a.alloc(String, values.len);
+    for (result, values) |*out, value| {
+        const candidate = try resolve(a, self.paths.root, value);
+        out.* = Dir.cwd().realPathFileAlloc(self.io, candidate, a) catch |err| switch (err) {
+            error.FileNotFound => candidate,
+            else => return err,
+        };
+    }
+    return result;
+}
+
 /// Resolve paths relative to the canonical project root and own them for
 /// this project lifetime. Prepare all slices before changing project state.
 pub fn addSearchPaths(self: *Project, extra: SearchPaths) !void {
@@ -266,12 +279,12 @@ pub fn addSearchPaths(self: *Project, extra: SearchPaths) !void {
     inline for (.{ "include_paths", "allowed_paths", "libraries" }, .{ extra.include, extra.allow, extra.libraries }) |name, values| {
         if (values.len != 0) {
             @field(paths, name) = try std.mem.concat(a, String, &.{
-                @field(paths, name), try resolveAll(a, paths.root, values, false),
+                @field(paths, name), try self.canonicalPaths(a, values),
             });
         }
     }
     const ignored = try std.mem.concat(a, String, &.{
-        self.ignored_paths, try resolveAll(a, paths.root, extra.ignore, false),
+        self.ignored_paths, try self.canonicalPaths(a, extra.ignore),
     });
     self.ignored_paths = ignored;
     self.paths = paths;
@@ -469,6 +482,21 @@ pub fn compileProject(self: Project, compiler: anytype, overrides: Input.Setting
     return self.compileSelection(compiler, overrides, null);
 }
 
+/// Convert a canonical file path into a solc source unit name. The result
+/// borrows from file on Unix and from the caller's scratch arena on Windows.
+pub fn sourceName(self: Project, scratch: Allocator, file: String) !String {
+    const dir = self.paths.root;
+    const name = if (std.mem.startsWith(u8, file, dir) and file.len > dir.len and
+        (path.isSep(dir[dir.len - 1]) or path.isSep(file[dir.len])))
+        std.mem.trimStart(u8, file[dir.len..], path.sep_str)
+    else
+        file;
+    if (path.sep == '/') return name;
+    const normalized = try scratch.dupe(u8, name);
+    std.mem.replaceScalar(u8, normalized, path.sep, '/');
+    return normalized;
+}
+
 fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings, target: ?String) !Output {
     const a = compiler.allocator;
     var scratch: std.heap.ArenaAllocator = .init(a);
@@ -481,19 +509,7 @@ fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings,
     const root = try Dir.openDirAbsolute(compiler.io, self.paths.root, .{});
     defer root.close(compiler.io);
     const names = try scratch.allocator().alloc(String, files.len);
-    for (names, files) |*name, file| {
-        const dir = self.paths.root;
-        name.* = if (std.mem.startsWith(u8, file, dir) and file.len > dir.len and
-            (path.isSep(dir[dir.len - 1]) or path.isSep(file[dir.len])))
-            std.mem.trimStart(u8, file[dir.len..], path.sep_str)
-        else
-            file;
-        if (path.sep != '/') {
-            const normalized = try scratch.allocator().dupe(u8, name.*);
-            std.mem.replaceScalar(u8, normalized, path.sep, '/');
-            name.* = normalized;
-        }
-    }
+    for (names, files) |*name, file| name.* = try self.sourceName(scratch.allocator(), file);
     const selected = if (target) |name| try selectFiles(scratch.allocator(), compiler, root, names, name, settings) else names;
     var result = try compiler.compileFiles(root, selected, settings);
     // A project can import a library outside the enumerated source tree.

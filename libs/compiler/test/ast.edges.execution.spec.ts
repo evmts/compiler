@@ -176,6 +176,20 @@ describe('injectShadowAtEdges execution: invariants', () => {
 		}
 	`
 
+	test('runs the exit hook once even when the entry hook returns early', async () => {
+		const source = 'contract Early { uint public trace; function f(uint x) external returns (uint) { return x; } }'
+		const c = await install(
+			compileContract(source, 'Early', {
+				selector: 'f(uint256)',
+				hooks: { before: 'if (x == 0) return 7;', after: 'trace++;' },
+			}),
+		)
+		expect(await c.call('f', 0n)).toEqual({ data: 7n, reverted: false })
+		expect(await c.read('trace')).toBe(1n)
+		expect(await c.call('f', 5n)).toEqual({ data: 5n, reverted: false })
+		expect(await c.read('trace')).toBe(2n)
+	}, 30_000)
+
 	test('after hooks see before locals and parameters, and a failed check rolls the call back', async () => {
 		const token = await install(
 			compileContract(TOKEN, 'Token', {

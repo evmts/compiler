@@ -11,6 +11,8 @@ pub const Options = struct {
     cache_dir: ?String = null,
     capture_input: bool = false,
     solc: String = "solc",
+    /// Optional trusted release for Foundry-compatible standard JSON settings.
+    solc_version: ?std.SemanticVersion = null,
     vyper: String = "vyper",
     /// null makes solc hermetic: imports must be supplied in the source map.
     /// Supplying a root enables filesystem imports and bypasses memoization.

@@ -116,6 +116,7 @@ const Session = struct {
                 session.compiler.options.allow_paths = project.paths.allowed_paths;
             }
         }
+        if (session.init_options.version) |release| session.compiler.options.solc_version = try std.SemanticVersion.parse(release);
         var invoke: Value = undefined;
         try check(napi_create_function(env, "invoke", 6, call, session, &invoke));
         try check(napi_add_finalizer(env, invoke, session, finalize, null, null));
@@ -158,7 +159,7 @@ fn encode(a: Allocator, value: anytype) !String {
     return std.json.Stringify.valueAlloc(a, value, .{ .emit_null_optional_fields = false });
 }
 
-fn loadFiles(a: Allocator, io: std.Io, req: Request, language: *tevm.Language) ![]const tevm.Source {
+fn loadFiles(a: Allocator, io: std.Io, req: Request, language: *tevm.Language, project: ?tevm.Project) ![]const tevm.Source {
     var remaining: usize = (tevm.Config{}).max_input_bytes;
     const sources = try a.alloc(tevm.Source, req.files.len);
     var seen: std.StringHashMapUnmanaged(void) = .empty;
@@ -182,10 +183,33 @@ fn loadFiles(a: Allocator, io: std.Io, req: Request, language: *tevm.Language) !
             if (language.* == .solidity_ast or lang == .solidity_ast) return error.MixedInput;
             return error.MixedLanguages;
         }
-        sources[count] = .{ .path = canonical, .content = bytes };
+        const name = if (project != null and project.?.layout != .synthetic and lang == .solidity)
+            try project.?.sourceName(a, canonical)
+        else
+            canonical;
+        sources[count] = .{ .path = name, .content = bytes };
         count += 1;
     }
     return sources[0..count];
+}
+
+fn compileFiles(s: *Session, a: Allocator, language: tevm.Language, sources: []const tevm.Source, settings: tevm.Settings) !tevm.Output {
+    const compiler = &s.compiler;
+    var result = try compiler.compileSources(language, sources, settings);
+    const project = s.project orelse return result;
+    if (language != .solidity or project.layout == .synthetic or compiler.options.base_path != null) return result;
+    for (result.diagnostics) |diagnostic| {
+        if (diagnostic.error_code != 6275) continue;
+        result.deinit();
+        var options = compiler.options;
+        options.base_path = project.paths.root;
+        options.include_paths = try std.mem.concat(a, String, &.{ project.paths.include_paths, project.paths.libraries });
+        options.allow_paths = project.paths.allowed_paths;
+        var resolver = tevm.Compiler(.{}).init(gpa, compiler.io, options);
+        defer resolver.deinit();
+        return resolver.compileSources(language, sources, settings);
+    }
+    return result;
 }
 
 fn dispatch(s: *Session, a: Allocator, req: Request) !String {
@@ -219,10 +243,10 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
                 virtual = try std.fs.path.join(a, &.{ project.?.paths.root, path });
                 sources = &.{.{ .path = path, .content = content }};
             }
-            if (req.op == .files) sources = try loadFiles(a, compiler.io, req, &language);
+            if (req.op == .files) sources = try loadFiles(a, compiler.io, req, &language, project);
             var out = switch (req.op) {
                 .compile => (try compiler.compileWithMemo(language, sources, req.settings, if (use_virtual or req.build_info) null else req.token)) orelse return "null",
-                .files => try compiler.compileSources(language, sources, if (language == .vyper) req.vyper_settings else req.settings),
+                .files => try compileFiles(s, a, language, sources, if (language == .vyper) req.vyper_settings else req.settings),
                 .project => try (s.project orelse return error.MissingProject).compileProject(compiler, req.settings),
                 .contract => try (s.project orelse return error.MissingProject).compileContract(compiler, req.target, req.settings),
                 else => unreachable,
@@ -247,7 +271,7 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
                 .project = use_virtual or req.op == .project or req.op == .contract,
                 .virtual = virtual,
                 .virtualKey = if (use_virtual) sources[0].path else null,
-                .projectPaths = if (req.op == .project or req.op == .contract) project.?.paths else null,
+                .projectPaths = if (req.op == .project or req.op == .contract or (req.op == .files and language == .solidity and project != null and project.?.layout != .synthetic)) project.?.paths else null,
                 .language = @tagName(language),
                 .cacheHit = out.cache_hit,
                 .selected = if (req.op == .contract and out.contracts.len == 1) out.contracts[0].source_path else null,
@@ -255,7 +279,7 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
         },
         else => {},
     }
-    var parser: AstCompiler = .{ .compiler = compiler, .scratch = a };
+    var parser: AstCompiler = .{ .compiler = compiler, .scratch = a, .parse_settings = if (req.op == .parse and req.settings.json != null) req.settings else null };
     return editAst(&parser, a, req) catch |err| {
         if (err == error.InvalidSolidity) {
             if (parser.detail) |detail| return encode(a, .{ .parseError = detail });
@@ -271,9 +295,10 @@ const AstCompiler = struct {
     allocator: Allocator = gpa,
     scratch: Allocator,
     detail: ?String = null,
+    parse_settings: ?tevm.Settings = null,
 
     pub fn compileSource(self: *AstCompiler, language: tevm.Language, source: String, settings: tevm.Settings) !tevm.Output {
-        var output = try self.compiler.compileSource(language, source, settings);
+        var output = try self.compiler.compileSource(language, source, self.parse_settings orelse settings);
         errdefer output.deinit();
         for (output.diagnostics) |diagnostic| {
             if (diagnostic.severity != .@"error") continue;

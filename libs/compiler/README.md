@@ -34,6 +34,8 @@ The package keeps its name and five JavaScript classes. The compiler bridge uses
 
 Inline Solidity in synthetic projects writes the source and a standard JSON artifact under `.tevm`. Project and single-contract builds publish per-contract JSON in the project's `artifacts/tevm-zig` subdirectory. Cache hits restore missing or changed artifacts and preserve identical files. Set `buildInfoEnabled` to include the input, output, version and build ID in a separate build record. Set `noArtifacts` to suppress all disk writes. The native cache and artifact formats are specific to this package.
 
+Relative `includePaths` and `libraryPaths` resolve from the project root. Relative `allowPaths` use the calling process's working directory. The bridge looks for `~/.svm` first, then the platform data directory used by svm-rs. Linux ARM64 uses the pinned svm-rs community builds through solc 0.8.30 and official releases from 0.8.31 onward.
+
 Foundry projects use the default TOML profile. Hardhat projects read the newest build-info JSON and do not execute JavaScript configuration. Project builds use one installed compiler version. Supply all files for a hermetic source map. Use `compileProject` to resolve filesystem dependencies, which bypass the memory cache. See the [native API guide](https://github.com/evmts/compiler/blob/main/libs/compiler/zig/README.md) for limits and verification.
 
 ## Usage

@@ -109,7 +109,10 @@ pub fn injectShadow(self: *Ast, compiler: anytype, source: String, options: Shad
 }
 
 pub fn injectShadowAst(self: *Ast, parsed: Ast, options: Shadow) !void {
-    const shadow = try tree.contract(parsed.unit, "__AstFragment");
+    const shadow = tree.contract(parsed.unit, "__AstFragment") catch |err| switch (err) {
+        error.ContractNotFound => return error.FragmentContractNotFound,
+        else => return err,
+    };
     var next = try self.detached();
     errdefer next.deinit();
     const target = try tree.contract(next.unit, options.contract);

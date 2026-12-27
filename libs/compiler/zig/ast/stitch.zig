@@ -7,7 +7,10 @@ const Allocator = std.mem.Allocator;
 
 pub const Strategy = enum { safe, replace };
 
-fn metadata(key: String) bool {
+fn metadata(node: Value, key: String) bool {
+    if (tree.is(node, "ElementaryTypeName") and eq(key, "stateMutability")) return true;
+    if (tree.is(node, "VariableDeclaration") and (eq(key, "name") or eq(key, "scope"))) return true;
+    if (tree.is(node, "Mapping") and (eq(key, "keyName") or eq(key, "valueName") or eq(key, "keyNameLocation") or eq(key, "valueNameLocation"))) return true;
     for ([_]String{ "id", "src", "nameLocation", "nameLocations", "referencedDeclaration", "typeDescriptions", "isConstant", "isLValue", "isPure", "lValueRequested", "argumentTypes", "overloadedDeclarations" }) |ignored| {
         if (eq(key, ignored)) return true;
     }
@@ -27,13 +30,13 @@ fn sameType(a: Value, b: Value) bool {
     switch (a) {
         .object => |map| {
             for (map.keys(), map.values()) |key, value| {
-                if (metadata(key)) continue;
+                if (metadata(a, key)) continue;
                 const other = b.object.get(key) orelse return false;
                 if (eq(key, "name") and tree.is(a, "ElementaryTypeName") and value == .string and other == .string) {
                     if (!eq(canonical(value.string), canonical(other.string))) return false;
                 } else if (!sameType(value, other)) return false;
             }
-            for (b.object.keys()) |key| if (!metadata(key) and !map.contains(key)) return false;
+            for (b.object.keys()) |key| if (!metadata(b, key) and !map.contains(key)) return false;
             return true;
         },
         .array => |arr| {

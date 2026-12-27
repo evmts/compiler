@@ -1,0 +1,141 @@
+//! Mirror the language and release gates in foundry-compilers 0.19.5.
+//! Adjust before encoding so memoization, disk keys and build records all
+//! describe exactly the input seen by solc.
+const std = @import("std");
+const Input = @import("Input.zig");
+const Version = std.SemanticVersion;
+const Value = std.json.Value;
+const String = []const u8;
+const Allocator = std.mem.Allocator;
+
+const Fork = struct { name: String, minor: usize, patch: usize };
+const forks = [_]Fork{
+    .{ .name = "byzantium", .minor = 4, .patch = 21 },
+    .{ .name = "constantinople", .minor = 4, .patch = 22 },
+    .{ .name = "petersburg", .minor = 5, .patch = 5 },
+    .{ .name = "istanbul", .minor = 5, .patch = 14 },
+    .{ .name = "berlin", .minor = 8, .patch = 5 },
+    .{ .name = "london", .minor = 8, .patch = 7 },
+    .{ .name = "paris", .minor = 8, .patch = 18 },
+    .{ .name = "shanghai", .minor = 8, .patch = 20 },
+    .{ .name = "cancun", .minor = 8, .patch = 24 },
+    .{ .name = "prague", .minor = 8, .patch = 27 },
+    .{ .name = "osaka", .minor = 8, .patch = 29 },
+};
+
+fn older(v: Version, minor: usize, patch: usize) bool {
+    return v.order(.{ .major = 0, .minor = minor, .patch = patch }) == .lt;
+}
+
+fn supportedFork(v: Version, requested: String) ?String {
+    if (older(v, 4, 21)) return null;
+    var latest: ?String = null;
+    for (forks) |fork| {
+        if (!older(v, fork.minor, fork.patch)) latest = fork.name;
+        if (std.mem.eql(u8, requested, fork.name)) return latest;
+    }
+    // Do not silently replace misspellings or future extensions.
+    return requested;
+}
+
+fn field(obj: ?*Value, name: String) ?*Value {
+    const value = obj orelse return null;
+    return if (value.* == .object) value.object.getPtr(name) else null;
+}
+
+fn drop(obj: ?*Value, name: String) void {
+    const value = obj orelse return;
+    if (value.* == .object) _ = value.object.orderedRemove(name);
+}
+
+fn adjustJson(obj: *Value, v: Version) void {
+    if (field(obj, "evmVersion")) |evm| {
+        if (evm.* == .string) {
+            if (supportedFork(v, evm.string)) |name| evm.string = name else drop(obj, "evmVersion");
+        }
+    }
+    if (older(v, 6, 0)) {
+        drop(field(obj, "metadata"), "bytecodeHash");
+        drop(obj, "debug");
+    }
+    if (older(v, 7, 3)) drop(obj, "stopAfter");
+    if (older(v, 7, 5)) drop(obj, "viaIR");
+    if (older(v, 8, 5)) drop(field(field(obj, "optimizer"), "details"), "inliner");
+    if (older(v, 8, 7)) drop(obj, "modelChecker");
+    const checker = field(obj, "modelChecker");
+    if (older(v, 8, 10)) {
+        drop(field(obj, "debug"), "debugInfo");
+        drop(checker, "invariants");
+    }
+    if (older(v, 8, 18)) {
+        drop(field(obj, "metadata"), "appendCBOR");
+        if (field(checker, "solvers")) |solvers| {
+            if (solvers.* == .array) {
+                var count: usize = 0;
+                for (solvers.array.items) |item| {
+                    if (item == .string and std.mem.eql(u8, item.string, "eld")) continue;
+                    solvers.array.items[count] = item;
+                    count += 1;
+                }
+                solvers.array.items.len = count;
+            }
+        }
+    }
+    if (older(v, 8, 20)) {
+        drop(checker, "showProvedSafe");
+        drop(checker, "showUnsupported");
+    }
+}
+
+pub fn encode(a: Allocator, language: Input.Language, sources: []const Input.Source, settings: Input.Settings, version: ?Version) ![]u8 {
+    const normalize = if (version) |v| older(v, 8, 29) else false;
+    if (language == .vyper or (language != .yul and !normalize)) return Input.encode(a, language, sources, settings);
+    var adjusted = settings;
+    if (settings.json == null) {
+        if (language == .yul) adjusted.remappings = &.{};
+        if (version) |v| {
+            if (settings.evm_version) |evm| adjusted.evm_version = supportedFork(v, evm);
+            if (older(v, 6, 0)) adjusted.metadata_hash = null;
+            if (older(v, 7, 3)) adjusted.parse_only = false;
+            if (older(v, 7, 5)) adjusted.via_ir = null;
+        }
+        return Input.encode(a, language, sources, adjusted);
+    }
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    var obj = try settings.standardObject(scratch);
+    if (language == .yul) drop(&obj, "remappings");
+    if (version) |v| adjustJson(&obj, v);
+    const raw = try std.json.Stringify.valueAlloc(scratch, obj, .{});
+    return Input.encode(a, language, sources, .{ .json = raw });
+}
+
+test "every solc release boundary keeps supported forks and caps later targets" {
+    const t = std.testing;
+    for (forks, 0..) |release, index| {
+        const version: Version = .{ .major = 0, .minor = release.minor, .patch = release.patch };
+        for (forks, 0..) |requested, i| {
+            try t.expectEqualStrings(forks[@min(i, index)].name, supportedFork(version, requested.name).?);
+        }
+        try t.expectEqualStrings("unknown", supportedFork(version, "unknown").?);
+    }
+}
+
+test "language and version gates apply to raw and typed input before keying" {
+    const t = std.testing;
+    const version = try Version.parse("0.8.17");
+    const source = [_]Input.Source{.{ .path = "A.yul", .content = "{}" }};
+    const json =
+        \\{"evmVersion":"prague","remappings":["a=b"],"metadata":{"appendCBOR":false,"bytecodeHash":"none"},"modelChecker":{"solvers":["eld","z3"],"showUnsupported":true}}
+    ;
+    for ([_]Input.Settings{ .{ .json = json }, .{ .evm_version = "prague", .remappings = &.{"a=b"}, .metadata_hash = .none } }) |settings| {
+        const encoded = try encode(t.allocator, .yul, &source, settings, version);
+        defer t.allocator.free(encoded);
+        try t.expect(std.mem.find(u8, encoded, "\"london\"") != null);
+        try t.expect(std.mem.find(u8, encoded, "\"bytecodeHash\"") != null);
+        for ([_]String{ "remappings", "appendCBOR", "showUnsupported", "\"eld\"" }) |removed| {
+            try t.expect(std.mem.find(u8, encoded, removed) == null);
+        }
+    }
+}

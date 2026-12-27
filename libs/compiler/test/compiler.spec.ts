@@ -282,9 +282,7 @@ describe('Compiler.compileSource with Solidity strings', () => {
 		expect([...parsingOnlyContracts, ...parsingOnlyExtra]).toHaveLength(0)
 		expect(parsingOnly.hasCompilerErrors()).toBe(true)
 		expect(parsingOnly.errors).toBeDefined()
-		expect(parsingOnly.errors?.[0]?.message).toMatchInlineSnapshot(
-			`"Requested output selection conflicts with "settings.stopAfter"."`,
-		)
+		expect(parsingOnly.errors?.[0]?.message).toMatchInlineSnapshot(`"Expected ';' but got '}'"`)
 
 		const parsingOnlyCorrect = compiler.compileSource(INLINE_SOURCE, {
 			solcSettings: {

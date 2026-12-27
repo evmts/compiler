@@ -136,7 +136,10 @@ jobs:
           cp scripts/smoke-release.cjs compiler.tgz "$consumer/"
           (cd "$consumer" && npm init -y && npm install --offline --ignore-scripts --no-audit --no-fund ./compiler.tgz)
           node scripts/check-release.mjs "$consumer"
-          (cd "$consumer" && node smoke-release.cjs ${{ matrix.binding == 'linux-x64-gnu' && '--compile' || '' }})
+          if [[ "${{ matrix.binding }}" == linux-arm64-gnu ]]; then
+            (cd "$consumer" && node -e "require('@tevm/compiler-rs').Compiler.installSolcVersion('0.8.30').catch(e => { console.error(e); process.exitCode = 1 })")
+          fi
+          (cd "$consumer" && node smoke-release.cjs ${{ startsWith(matrix.binding, 'linux-') && '--compile' || '' }})
 
   publish:
     needs: [plan, smoke]
