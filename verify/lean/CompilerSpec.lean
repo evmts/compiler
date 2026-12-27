@@ -12,6 +12,11 @@ theorem fresh (h s i : Nat) (f : Nat → Nat) (hi : s ≤ i) :
   unfold assigned
   split <;> omega
 
+theorem fresh_ordered (h s i j : Nat) (f : Nat → Nat)
+    (hi : s ≤ i) (lt : i < j) : assigned h s i f < assigned h s j f := by
+  unfold assigned
+  split <;> split <;> omega
+
 theorem distinct (h s i j : Nat) (f : Nat → Nat)
     (bounded : ∀ k, k < s → f k ≤ h)
     (unique : ∀ a b, a < b → b < s → f a ≠ f b)
@@ -23,8 +28,7 @@ theorem distinct (h s i j : Nat) (f : Nat → Nat)
   by_cases hi : i < s
   · rw [preserved h s i f hi]
     exact Nat.ne_of_lt (Nat.lt_of_le_of_lt (bounded i hi) upper)
-  simp only [assigned, ite_eq_right hi, ite_eq_right hj]
-  omega
+  exact Nat.ne_of_lt (fresh_ordered h s i j f (Nat.le_of_not_lt hi) lt)
 
 theorem hook_order (before body tail : List Nat) (i : Nat) (hi : i < body.length) :
     (before ++ body ++ tail)[before.length + i]? = body[i]? := by
