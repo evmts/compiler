@@ -110,3 +110,86 @@ test "large stdin and output limits exercise pipe cleanup" {
     @memcpy(big[0..contract.len], contract);
     try t.expectError(error.StreamTooLong, compiler.compileSource(.solidity, big, .{}));
 }
+
+const overloaded =
+    \\// SPDX-License-Identifier: MIT
+    \\pragma solidity ^0.8.20;
+    \\contract A {
+    \\    uint private count;
+    \\    function get(uint x) external view returns(uint) { if (x > 0) return x; return count; }
+    \\    function get(address x) external pure returns(address) { return x; }
+    \\    function secret() internal view returns(uint) { return count; }
+    \\}
+;
+
+test "safe append, alias-aware replacement, visibility and revalidation preserve both overloads" {
+    var compiler = Compiler.init(t.allocator, t.io, .{});
+    defer compiler.deinit();
+    var ast = try tevm.Ast.fromSource(&compiler, overloaded);
+    defer ast.deinit();
+    try ast.injectShadow(&compiler, "function added() external pure returns (uint) { return 9; }", .{});
+    const replacement = "function get(uint256 n) external pure returns(uint256) { return n + 1; }";
+    try ast.injectShadow(&compiler, replacement, .{ .strategy = .replace, .contract = "A" });
+    try ast.exposeInternalVariables("A");
+    try ast.exposeInternalFunctions(null);
+    try ast.validate(&compiler);
+    var out = try ast.compile(&compiler, .{});
+    defer out.deinit();
+    try expectSuccess(out);
+    const methods = out.contracts[0].raw.object.get("evm").?.object.get("methodIdentifiers").?.object;
+    try t.expectEqual(5, methods.count());
+    for ([_][]const u8{ "get(address)", "get(uint256)", "count()", "secret()", "added()" }) |key| {
+        try t.expect(methods.contains(key));
+    }
+    // Safe never silently replaces an existing function, so solc reports
+    // the duplicate and failed validation leaves the pending edit in place.
+    try ast.injectShadow(&compiler, replacement, .{});
+    const before = try ast.toJson(t.allocator);
+    defer t.allocator.free(before);
+    try t.expectError(error.InvalidSolidity, ast.validate(&compiler));
+    const after = try ast.toJson(t.allocator);
+    defer t.allocator.free(after);
+    try t.expectEqualStrings(before, after);
+}
+
+test "overloaded hooks cover both early exits and fallthrough without editing siblings" {
+    var compiler = Compiler.init(t.allocator, t.io, .{});
+    defer compiler.deinit();
+    var ast = try tevm.Ast.fromSource(&compiler, overloaded);
+    defer ast.deinit();
+    const hooks: tevm.Ast.Hooks = .{ .before = &.{"uint old = count;"}, .after = &.{"require(count == old);"} };
+    try t.expectError(error.AmbiguousFunction, ast.injectShadowAtEdges(&compiler, "get", hooks));
+    try t.expectError(error.FunctionNotFound, ast.injectShadowAtEdges(&compiler, "get(bool)", hooks));
+    try ast.injectShadowAtEdges(&compiler, "get(uint256)", hooks);
+    const text = try ast.toJson(t.allocator);
+    defer t.allocator.free(text);
+    try t.expectEqual(3, std.mem.count(u8, text, "\"name\":\"require\""));
+    try ast.validate(&compiler);
+}
+
+test "control flow, explicit returns and inline assembly rejection" {
+    var compiler = Compiler.init(t.allocator, t.io, .{});
+    defer compiler.deinit();
+    var ast = try tevm.Ast.fromSource(&compiler,
+        \\contract A {
+        \\    function query() external pure returns (uint) { return 1; }
+        \\    function branch(uint x) external view returns(uint) {
+        \\        if (x == 1) { unchecked { return x; } }
+        \\        while (x == 2) return x;
+        \\        for (; x == 3;) return x;
+        \\        do if (x == 4) return x; while (false);
+        \\        try this.query() returns (uint y) { return y; } catch { return 0; }
+        \\    }
+        \\    function low() external pure { if (true) { assembly { stop() } } }
+        \\}
+    );
+    defer ast.deinit();
+    const hooks: tevm.Ast.Hooks = .{ .after = &.{ "assert(true);", "require(true);" } };
+    try t.expectError(error.InlineAssembly, ast.injectShadowAtEdges(&compiler, "low", hooks));
+    try ast.injectShadowAtEdges(&compiler, "branch", hooks);
+    const json = try ast.toJson(t.allocator);
+    defer t.allocator.free(json);
+    try t.expectEqual(7, std.mem.count(u8, json, "\"name\":\"require\""));
+    try t.expectEqual(7, std.mem.count(u8, json, "\"name\":\"assert\""));
+    try ast.validate(&compiler);
+}

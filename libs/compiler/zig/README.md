@@ -70,7 +70,7 @@ const b = out.contract("B.sol", "B") orelse return error.MissingContract;
 ## Migration and verification
 
 Keep the existing Node/Bun entry point for Foundry and Hardhat project
-discovery, version installation and AST edits during the migration. The Zig
+discovery and version installation during the migration. The Zig
 module has no npm release yet. Switching back leaves no persistent state.
 Remove the checkout's Zig output and local cache with `rm -rf zig-out .zig-cache`
 when finished.
@@ -79,6 +79,7 @@ when finished.
 zig build test integration --summary all
 zig build test -Dfilter="fuzz bytecode" --fuzz=10000
 zig build test -Dfilter="fuzz standard JSON" --fuzz=10000
+zig build test -Dfilter="fuzz control flow" --fuzz=10000
 bash scripts/verify.sh
 ```
 
@@ -110,3 +111,42 @@ snapshot conversion. It includes the Rust N-API call or the direct Zig API
 call. Rust uses project caching and Zig uses an in-memory memo. These timings
 measure the two caller paths, including different cache and binding costs.
 Use `--smoke` only to check that the harness works.
+
+## Solidity ASTs
+
+Use a parse-only AST to edit declarations and instrument control flow.
+Pass the same compiler through the sequence to keep solc selection fixed.
+
+```zig
+var ast = try tevm.Ast.fromSource(&compiler, "contract A { uint private x; }");
+defer ast.deinit();
+try ast.injectShadow(&compiler, "function read() external view returns(uint) { return x; }", .{});
+try ast.injectShadowAtEdges(&compiler, "read()", .{
+    .before = &.{"uint saved = x;"},
+    .after = &.{"require(x == saved);"},
+});
+try ast.validate(&compiler);
+var result = try ast.compile(&compiler, .{});
+defer result.deinit();
+```
+
+Use `fromJson` for a serialized SourceUnit and `injectShadowAst` for a
+pre-parsed unit containing a contract named `__AstFragment`. Shadow
+operations target the last contract unless `.contract` is provided.
+The default `.safe` strategy appends declarations and leaves collisions
+for solc to diagnose. With `.strategy = .replace`, matching functions
+use canonical syntax signatures, so replacing `get(uint)` preserves
+`get(address)`. Other named declarations match on kind and name.
+
+Edge instrumentation inserts hooks on entry, immediately before explicit
+returns and at fallthrough. It rejects inline assembly in the target body.
+A hook runs before the return expression is evaluated. Reverts and external
+failures have no exit hook. Use a full signature for overloaded functions.
+`exposeInternalVariables` and `exposeInternalFunctions` accept an optional
+contract name or null for the entire unit.
+
+Edits are transactional. A failed edit preserves the previous tree.
+Successful edits invalidate borrowed `sourceUnit()` views. Use `toJson` for
+an independent snapshot. The maximum supported JSON depth is 160. Run
+`compile` for diagnostics or `validate` to replace the tree with solc's
+resolved AST. These are separate from structural edit checks.

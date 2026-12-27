@@ -10,7 +10,7 @@ Rust + N-API bindings that expose Foundry's multi-language compiler stack (**Sol
 ## Native Zig API
 
 The [Zig module](libs/compiler/zig/README.md) compiles Solidity, Solidity AST,
-Yul and Vyper directly with local compiler binaries. Try `zig build example`
+Yul and Vyper directly with local compiler binaries. It also edits Solidity ASTs. Try `zig build example`
 with Zig 0.17.1 and solc 0.8.30 on PATH. This is an opt-in migration path.
 The Node and Bun package still ships the Rust implementation.
 
@@ -103,7 +103,7 @@ npx skills add evmts/compiler --skill tevm-compiler
 
 | Gate | Reproduce | Scope |
 | --- | --- | --- |
-| Formal and memory audit | `bash scripts/verify.sh` | 11 Lean theorems and 6 Z3 models, source pins, drift injection and 27-module [memory review](MEMORY.md) |
+| Formal and memory audit | `bash scripts/verify.sh` | 14 Lean theorems and 6 Z3 models, source pins, drift injection and 27-module [memory review](MEMORY.md) |
 | Rust properties | `cargo test --locked` | Tree renumbering, replacement snapshots, instrumentation and contract values |
 | Solidity differential | `node scripts/fuzz.mjs` | Seeded valid and malformed inputs through cached and uncached native builds |
 | Benchmarks | `node bench/run.mjs --json` | Interleaved compile, stitch and instrumentation with output equality, percentiles and IQR |

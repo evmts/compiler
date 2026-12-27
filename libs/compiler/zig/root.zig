@@ -13,10 +13,12 @@ pub const Output = @import("Output.zig");
 pub const Contract = Output.Contract;
 pub const Diagnostic = Output.Diagnostic;
 pub const Bytecode = @import("Bytecode.zig");
+pub const Ast = @import("Ast.zig");
 
 test {
     _ = compiler;
     _ = input;
     _ = Output;
     _ = Bytecode;
+    _ = Ast;
 }

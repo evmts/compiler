@@ -1,0 +1,136 @@
+const std = @import("std");
+const tree = @import("tree.zig");
+const Value = tree.Value;
+const String = tree.String;
+const eq = tree.eq;
+const Allocator = std.mem.Allocator;
+
+pub const Strategy = enum { safe, replace };
+
+fn metadata(key: String) bool {
+    for ([_]String{ "id", "src", "nameLocation", "nameLocations", "referencedDeclaration", "typeDescriptions" }) |ignored| {
+        if (eq(key, ignored)) return true;
+    }
+    return false;
+}
+
+fn canonical(name: String) String {
+    if (eq(name, "uint")) return "uint256";
+    if (eq(name, "int")) return "int256";
+    return name;
+}
+
+/// Structural equality avoids serializing whole normalized subtrees and
+/// ignores JSON object order. Array dimensions and user type paths matter.
+fn sameType(a: Value, b: Value) bool {
+    if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+    switch (a) {
+        .object => |map| {
+            for (map.keys(), map.values()) |key, value| {
+                if (metadata(key)) continue;
+                const other = b.object.get(key) orelse return false;
+                if (eq(key, "name") and tree.is(a, "ElementaryTypeName") and value == .string and other == .string) {
+                    if (!eq(canonical(value.string), canonical(other.string))) return false;
+                } else if (!sameType(value, other)) return false;
+            }
+            for (b.object.keys()) |key| if (!metadata(key) and !map.contains(key)) return false;
+            return true;
+        },
+        .array => |arr| {
+            if (arr.items.len != b.array.items.len) return false;
+            for (arr.items, b.array.items) |x, y| if (!sameType(x, y)) return false;
+            return true;
+        },
+        .string => |s| return eq(s, b.string),
+        .number_string => |s| return eq(s, b.number_string),
+        .float => |f| return f == b.float,
+        .integer => |i| return i == b.integer,
+        .bool => |bit| return bit == b.bool,
+        .null => return true,
+    }
+}
+
+fn parameters(f: Value) ![]const Value {
+    const params = tree.get(f, "parameters") orelse return error.MissingParameters;
+    return (try tree.list(params.*, "parameters")).items;
+}
+
+fn sameParameter(a: Value, b: Value) !bool {
+    const left = tree.get(a, "typeName");
+    const right = tree.get(b, "typeName");
+    if (left != null and right != null) return sameType(left.?.*, right.?.*);
+    if (left != null or right != null) return false;
+    const x = tree.get(a, "typeDescriptions") orelse return error.MissingType;
+    const y = tree.get(b, "typeDescriptions") orelse return error.MissingType;
+    for ([_]String{ "typeIdentifier", "typeString" }) |key| {
+        const value = tree.text(x.*, key);
+        if (value.len > 0) return eq(value, tree.text(y.*, key));
+    }
+    return error.MissingType;
+}
+
+pub fn sameSignature(a: Value, b: Value) !bool {
+    if (!eq(tree.text(a, "name"), tree.text(b, "name"))) return false;
+    if (!eq(tree.text(a, "kind"), tree.text(b, "kind"))) return false;
+    const left = try parameters(a);
+    const right = try parameters(b);
+    if (left.len != right.len) return false;
+    for (left, right) |x, y| if (!try sameParameter(x, y)) return false;
+    return true;
+}
+
+fn matches(a: Value, b: Value) !bool {
+    if (!tree.is(a, tree.text(b, "nodeType"))) return false;
+    if (tree.is(a, "FunctionDefinition")) return sameSignature(a, b);
+    for ([_]String{
+        "VariableDeclaration", "EventDefinition", "ErrorDefinition",                "ModifierDefinition",
+        "StructDefinition",    "EnumDefinition",  "UserDefinedValueTypeDefinition",
+    }) |kind| {
+        if (tree.is(a, kind)) {
+            const name = tree.text(a, "name");
+            return name.len != 0 and eq(name, tree.text(b, "name"));
+        }
+    }
+    return false;
+}
+
+pub fn apply(a: Allocator, ids: *tree.Ids, target: Value, fragment: Value, strategy: Strategy) !void {
+    const members = try tree.list(target, "nodes");
+    const incoming = (try tree.list(fragment, "nodes")).items;
+    if (strategy == .safe) {
+        for (incoming) |part| try members.append(try ids.clone(a, part, &.{}));
+        return;
+    }
+
+    // Consume each original slot at most once. Replacements run in target
+    // order, followed by unmatched declarations in fragment order.
+    const used = try a.alloc(bool, incoming.len);
+    @memset(used, false);
+    var saved: std.ArrayList(i64) = .empty;
+    for (members.items) |*slot| {
+        for (incoming, used) |part, *taken| {
+            if (taken.* or !try matches(slot.*, part)) continue;
+            saved.clearRetainingCapacity();
+            try tree.Ids.collect(a, slot.*, &saved);
+            slot.* = try ids.clone(a, part, saved.items);
+            taken.* = true;
+            break;
+        }
+    }
+    for (incoming, used) |part, taken| if (!taken) try members.append(try ids.clone(a, part, &.{}));
+}
+
+test "matching ignores reordered metadata while preserving type structure" {
+    const t = std.testing;
+    const left = try std.json.parseFromSlice(Value, t.allocator,
+        \\{"nodeType":"ArrayTypeName","baseType":{"nodeType":"ElementaryTypeName","id":8,"name":"uint"},"length":2}
+    , .{});
+    defer left.deinit();
+    const right = try std.json.parseFromSlice(Value, t.allocator,
+        \\{"length":2,"baseType":{"name":"uint256","src":"x","nodeType":"ElementaryTypeName"},"nodeType":"ArrayTypeName"}
+    , .{});
+    defer right.deinit();
+    try t.expect(sameType(left.value, right.value));
+    tree.get(right.value, "length").?.* = .{ .integer = 3 };
+    try t.expect(!sameType(left.value, right.value));
+}

@@ -11,6 +11,9 @@ pub fn build(b: *std.Build) void {
     const filter = b.option([]const u8, "filter", "Run unit tests containing this text");
     const unit = b.addTest(.{
         .root_module = mod,
+        // The native x86_64 debug backend can produce an empty sanitizer
+        // coverage table on Linux. Use LLVM for instrumented test builds.
+        .use_llvm = if (filter != null) true else null,
         .filters = if (filter) |f| &.{f} else &.{},
     });
     const tests = b.addRunArtifact(unit);

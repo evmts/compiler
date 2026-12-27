@@ -108,3 +108,28 @@ end Memo
 theorem byte_digits (byte : Nat) (bounded : byte < 256) :
     byte / 16 < 16 ∧ byte % 16 < 16 ∧ (byte / 16) * 16 + byte % 16 = byte := by
   omega
+
+/-- Flatten a block to a sequence of normal statements and return exits.
+    The inserted hooks are tagged none and the original statements some. -/
+def edges : List Bool → List (Option Bool)
+  | [] => []
+  | false :: rest => some false :: edges rest
+  | true :: rest => none :: some true :: edges rest
+
+theorem original_order (body : List Bool) :
+    (edges body).filterMap id = body := by
+  induction body with
+  | nil => rfl
+  | cons b rest ih => cases b <;> simp [edges, ih]
+
+theorem exact_exit_coverage (body : List Bool) :
+    (edges body).count none = body.count true := by
+  induction body with
+  | nil => rfl
+  | cons b rest ih => cases b <;> simp [edges, ih]
+
+theorem immediately_before_return (front suffix : List Bool) :
+    edges (front ++ true :: suffix) = edges front ++ none :: some true :: edges suffix := by
+  induction front with
+  | nil => rfl
+  | cons b rest ih => cases b <;> simp [edges, ih]

@@ -25,6 +25,7 @@ jobs:
       - run: zig build example test integration --summary all
       - run: zig build test -Dfilter="fuzz bytecode" --fuzz=10000
       - run: zig build test -Dfilter="fuzz standard JSON" --fuzz=10000
+      - run: zig build test -Dfilter="fuzz control flow" --fuzz=10000
       - run: cargo test --locked snapshot_properties
       - run: pnpm run test:fuzz
       - run: pnpm nx run compiler:build
