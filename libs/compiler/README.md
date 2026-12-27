@@ -129,10 +129,10 @@ const stitched = ast.sourceUnit() // SourceUnit ready for compilation
 
 // Compile the instrumented AST
 const compiled = ast.compile()
-// which is exactly the same as:
-const compiler = new Compiler({ solcVersion: '0.8.30' })
+// Or compile the stitched source unit under a stable filename.
+const compiler = new Compiler({ solcVersion: '0.8.30', cacheEnabled: false })
 const output = compiler.compileSources({ 'Example.sol': stitched })
-// The compilation output returns ast classes as well
+if (output.hasCompilerErrors()) throw new Error(JSON.stringify(output.diagnostics))
 const compiledAst = output.artifacts['Example.sol'].ast
 ```
 
