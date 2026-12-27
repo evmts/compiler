@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "forms": {
+    "exportType": {
+      "fields": {
+        "owner": [
+          "input",
+          "compiler"
+        ],
+        "name": "id"
+      },
+      "key": "name",
+      "emit": "pub const $name = $owner.$name;\n"
+    },
+    "module": {
+      "fields": {
+        "name": "id"
+      },
+      "key": "name",
+      "emit": "pub const $name = @import(\"$name.zig\");\n"
+    },
+    "exercise": {
+      "fields": {
+        "name": "ref:module"
+      },
+      "key": "name",
+      "emit": "    _ = $name;\n"
+    }
+  },
+  "regions": [
+    {
+      "form": "exportType",
+      "file": "libs/compiler/zig/root.zig",
+      "source": "vibelang-zig/exportType.vzig",
+      "start": 6,
+      "lines": 6
+    },
+    {
+      "form": "module",
+      "file": "libs/compiler/zig/root.zig",
+      "source": "vibelang-zig/module.vzig",
+      "start": 15,
+      "lines": 4
+    },
+    {
+      "form": "exercise",
+      "file": "libs/compiler/zig/root.zig",
+      "source": "vibelang-zig/exercise.vzig",
+      "start": 24,
+      "lines": 4
+    }
+  ]
+}
