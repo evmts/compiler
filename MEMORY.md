@@ -1,6 +1,6 @@
 # Compiler memory and trust boundaries
 
-The inventory pins whole Rust modules including tests, macros and helper calls.
+The inventory pins whole Rust and Zig modules including tests, macros and helper calls.
 For each change review the applicable arguments below, then replace only the
 reviewed digest with the file's SHA-256. Keep paths sorted. New modules require review.
 
@@ -26,6 +26,28 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
 - [FV] The SMT models check allocation arithmetic, snapshot separation,
   statement order and library path selection under explicit assumptions.
   They do not verify Rust, the allocator, filesystem or native ABI.
+
+## Native Zig boundaries
+
+- Compiler borrows paths and the I/O environment. Each successful result has
+  a separate heap-stable arena. Failed allocations clean up partially decoded
+  diagnostics and contracts. A cache hit reparses the stored JSON so a caller
+  cannot mutate another result. Requests and responses have byte budgets.
+  The budgets do not include decoded trees or subprocess memory.
+- Process transfers stdin ownership to one writer and drains both outputs
+  concurrently. On failure the child is killed and the writer joined before
+  the input is freed. Compile hostile sources under external resource limits.
+- AST mutation copies into a detached arena. New IDs use checked i64
+  arithmetic. Inputs and results must have unique IDs and depth at most 160.
+  Treat sourceUnit views as read-only. Successful edits invalidate older views.
+- Project trusts its configuration, paths and compiler binaries. The walker
+  skips symlinks and generated directories. Filesystem import callbacks
+  bypass memoization. The SVM installer trusts the official HTTPS manifest,
+  checks its SHA-256 before exclusive publication, and assumes a trusted
+  per-user installation directory. Existing executable files are trusted.
+- The benchmark probe and example are standalone executables. Inputs to the
+  probe are trusted test jobs. The sample counts control external compilation
+  work and must not be exposed as a network service.
 
 ## Reviewed source inventory
 
@@ -56,3 +78,18 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
 - `libs/compiler/src/internal/solc.rs` 046e1d990a91b00bc1d62a2df6b907638ed6b2b8d6bb62c725b4b9f873cad76c
 - `libs/compiler/src/internal/vyper.rs` 720b4e4a3563748ebc0183a61588acc00f8e272061ff9a62a3d91b7de53bc9a4
 - `libs/compiler/src/lib.rs` 340f205bef716da27cfda9e0dbde9a08c6b7f50e1549e3ca6f3d0b5f58f26231
+- `libs/compiler/zig/Ast.zig` c212fe35ba03c7eb21d17fb8b4c8d8b75ac9f16e6875fe5f8be2940a10ed7847
+- `libs/compiler/zig/Bytecode.zig` 042ad93fa5bff6ab66eb953bc7b5b729c1a63b966d37b2e5fcf9fd29ed1cddd1
+- `libs/compiler/zig/Compiler.zig` 64279d154683637ccd8ca744270263ec3c3e2926677370e86ae370432399ba1c
+- `libs/compiler/zig/Input.zig` fafec073a9d08eb838533099f38980419434126b58382013330f9f6c9816d0e0
+- `libs/compiler/zig/Output.zig` 500454afc40c88c2464d8546015c14191ca365812fa17fc4b3654c3a81646659
+- `libs/compiler/zig/Process.zig` e291347c13a7a8b6a5134ed745dc29782637e0f02221752b892ebfc81bcfbf40
+- `libs/compiler/zig/Project.zig` 17d9b830b3a7c0b8caa9be05baa8ebf6de404d45575147ed0738b14230c8f7f2
+- `libs/compiler/zig/Solc.zig` d353516d9677f6bbca3344e872cb0f99bcee5a1ef623c99878e7b594b9e32ec5
+- `libs/compiler/zig/ast/edges.zig` de750ea7e1fe19ec9e9b69e7ac116e192317dda9e40dc9e8cc9bbff85114bc43
+- `libs/compiler/zig/ast/stitch.zig` 1fd3677e225291469bce5eac98395eb61303a84b11778818e710c21e50241e10
+- `libs/compiler/zig/ast/tree.zig` c10fc8c1d8ecdb1edb4323fc1b1219d2e4b2464e26443b17962102ff46def28d
+- `libs/compiler/zig/example.zig` bc9c5da9eccc0e056023c699a7c16a49920d28718804dc4f97cb6d0c343c9eb6
+- `libs/compiler/zig/integration.zig` 477e15c208784b3e5902e81e52f01e62f24f0aad33514f0ea8d46d0718970a1b
+- `libs/compiler/zig/probe.zig` c627bd9c0589123ea32753fcfb55b55e37b97b168174671ee6450d26c5ed12e9
+- `libs/compiler/zig/root.zig` 72a111095df76766d701cfc08a5237db92c2f223d2cf6cabe1c3b3f92b4462d7

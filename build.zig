@@ -8,6 +8,8 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    const toml = b.dependency("toml", .{ .target = target, .optimize = optimize });
+    mod.addImport("toml", toml.module("toml"));
     const filter = b.option([]const u8, "filter", "Run unit tests containing this text");
     const unit = b.addTest(.{
         .root_module = mod,

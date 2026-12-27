@@ -3,7 +3,8 @@
 This module implements the standard JSON bridge in Zig 0.17.1. It has no
 Cargo, Foundry, Node, or libc dependency. It runs trusted local solc and
 Vyper executables. Native CI targets Linux x86-64 and local development
-also covers macOS arm64.
+also covers macOS arm64. The first build fetches a hash-pinned Zig TOML
+parser. Use `zig build --fetch` to populate dependencies before going offline.
 
 ## First compilation
 
@@ -69,10 +70,11 @@ const b = out.contract("B.sol", "B") orelse return error.MissingContract;
 
 ## Migration and verification
 
-Keep the existing Node/Bun entry point for Foundry and Hardhat project
-discovery and version installation during the migration. The Zig
+Keep the existing Node/Bun entry point for JavaScript callers during
+the migration. The native API uses a separate in-memory cache and leaves
+existing project artifacts untouched. The Zig
 module has no npm release yet. Switching back leaves no persistent state.
-Remove the checkout's Zig output and local cache with `rm -rf zig-out .zig-cache`
+Remove the checkout's Zig output and local cache with `rm -rf zig-out .zig-cache zig-pkg`
 when finished.
 
 ```sh
@@ -150,3 +152,37 @@ Successful edits invalidate borrowed `sourceUnit()` views. Use `toJson` for
 an independent snapshot. The maximum supported JSON depth is 160. Run
 `compile` for diagnostics or `validate` to replace the tree with solc's
 resolved AST. These are separate from structural edit checks.
+
+## Projects and solc versions
+
+```zig
+var project = try tevm.Project.open(allocator, io, root, .foundry);
+defer project.deinit();
+var output = try project.compileContract(&compiler, "Counter", .{});
+defer output.deinit();
+if (output.hasCompilerErrors()) return error.CompilationFailed;
+```
+
+Choose `.foundry`, `.hardhat` or `.synthetic` explicitly. Inspect
+`project.paths` for canonical roots and resolved directories. The Foundry
+adapter reads the default profile's paths, version, optimizer, EVM version,
+via-IR flag and remappings. The Hardhat adapter reads compiler settings
+from the newest build-info JSON with deterministic filename tie breaking.
+JavaScript configuration is never executed. Reopen after a settings change.
+Source files are reread in sorted order on each call. Use `compileProject`
+for all Solidity sources. A contract name must be unique. Selection narrows
+`output.contracts` and keeps the complete backend response in `output.raw`.
+
+Per-call settings take precedence over project defaults. An explicit
+project version must match the executable. If a source import is missing
+from the enumerated graph, the project resolves it through solc with
+project-specific base, library and allowed paths. This requires trusted
+project configuration. Such results bypass the memory cache.
+
+Use `Solc.isInstalled(allocator, io, svm_root, "0.8.30")` to check a trusted
+SVM directory. `Solc.install` takes the same arguments. It downloads a missing
+stable release over HTTPS, checks the official manifest's SHA-256 and
+publishes it without overwriting existing files. Existing executables are
+trusted. `Solc.executable` takes the allocator, root and version and returns
+a caller-owned path to pass to `Options.solc`. Retain the path until
+compiler destruction. Builds never perform implicit installs.

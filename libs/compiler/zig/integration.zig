@@ -193,3 +193,132 @@ test "control flow, explicit returns and inline assembly rejection" {
     try t.expectEqual(7, std.mem.count(u8, json, "\"name\":\"assert\""));
     try ast.validate(&compiler);
 }
+
+fn tmpPath(tmp: *std.testing.TmpDir) ![]u8 {
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const len = try tmp.dir.realPath(t.io, &buf);
+    return t.allocator.dupe(u8, buf[0..len]);
+}
+
+test "Foundry project layout, typed TOML, version pins and override isolation" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpPath(&tmp);
+    defer t.allocator.free(root);
+    try tmp.dir.createDirPath(t.io, "sources/nested");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "foundry.toml", .data =
+        \\[profile.default]
+        \\src = "sources"
+        \\out = "custom-out"
+        \\solc_version = "0.8.30"
+        \\libs = [
+        \\  "lib", "vendor",
+        \\]
+        \\optimizer = true
+        \\optimizer_runs = 500
+        \\[profile.default.evm]
+        \\version = "shanghai"
+    });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "sources/nested/Counter.sol", .data = contract });
+    var project = try tevm.Project.open(t.allocator, t.io, root, .foundry);
+    defer project.deinit();
+    try t.expectEqual(2, project.paths.libraries.len);
+    try t.expectEqualStrings("custom-out", std.fs.path.basename(project.paths.artifacts));
+    try t.expectEqualStrings("shanghai", project.settings.evm_version.?);
+    try t.expectEqual(500, project.settings.optimizer.?.runs);
+    var compiler = Compiler.init(t.allocator, t.io, .{});
+    defer compiler.deinit();
+    var optimized = try project.compileContract(&compiler, "Counter", .{});
+    defer optimized.deinit();
+    try expectSuccess(optimized);
+    var unoptimized = try project.compileContract(&compiler, "Counter", .{ .optimizer = .{ .enabled = false } });
+    defer unoptimized.deinit();
+    try expectSuccess(unoptimized);
+    try t.expect(!std.mem.eql(u8, optimized.contracts[0].creation_bytecode.?.bytes, unoptimized.contracts[0].creation_bytecode.?.bytes));
+    try t.expect(project.settings.optimizer.?.enabled);
+    try t.expectError(error.ContractNotFound, project.compileContract(&compiler, "Missing", .{}));
+    project.solc_version = "0.8.29";
+    try t.expectError(error.CompilerVersionMismatch, project.compileProject(&compiler, .{}));
+}
+
+test "Hardhat reads build-info without executing config, compiles imports and observes changes" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpPath(&tmp);
+    defer t.allocator.free(root);
+    try tmp.dir.createDirPath(t.io, "contracts");
+    try tmp.dir.createDirPath(t.io, "artifacts/build-info");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "artifacts/build-info/artifact.json", .data =
+        \\{"solcVersion":"0.8.30","input":{"settings":{"optimizer":{"enabled":true,"runs":600},"evmVersion":"cancun"}}}
+    });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "contracts/Base.sol", .data = contract });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "contracts/B.sol", .data = "import './Base.sol'; contract B is Counter {}" });
+    var project = try tevm.Project.open(t.allocator, t.io, root, .hardhat);
+    defer project.deinit();
+    try t.expectEqual(600, project.settings.optimizer.?.runs);
+    var compiler = Compiler.init(t.allocator, t.io, .{});
+    defer compiler.deinit();
+    var first = try project.compileProject(&compiler, .{});
+    defer first.deinit();
+    try expectSuccess(first);
+    try t.expectEqual(2, first.contracts.len);
+    var b = try project.compileContract(&compiler, "B", .{});
+    defer b.deinit();
+    try t.expect(b.cache_hit);
+    try t.expectEqual(1, b.contracts.len);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "contracts/Base.sol", .data = "contract Counter { uint public x; }" });
+    var changed = try project.compileContract(&compiler, "B", .{});
+    defer changed.deinit();
+    try expectSuccess(changed);
+    try t.expect(!changed.cache_hit);
+    try t.expect(!std.mem.eql(u8, b.contracts[0].deployed_bytecode.?.bytes, changed.contracts[0].deployed_bytecode.?.bytes));
+}
+
+test "synthetic project skips generated directories, sorts paths and rejects ambiguous contracts" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpPath(&tmp);
+    defer t.allocator.free(root);
+    try tmp.dir.createDirPath(t.io, ".tevm/out");
+    try tmp.dir.createDirPath(t.io, "node_modules");
+    for ([_][]const u8{ "Z.sol", ".tevm/out/A.sol", "node_modules/B.sol", "A.sol" }) |sub| {
+        try tmp.dir.writeFile(t.io, .{ .sub_path = sub, .data = contract });
+    }
+    var p = try tevm.Project.open(t.allocator, t.io, root, .synthetic);
+    defer p.deinit();
+    const files = try p.sourceFiles(t.allocator, t.io, .solidity);
+    defer {
+        for (files) |item| t.allocator.free(item);
+        t.allocator.free(files);
+    }
+    try t.expectEqual(2, files.len);
+    try t.expectEqualStrings("A.sol", std.fs.path.basename(files[0]));
+    var compiler = Compiler.init(t.allocator, t.io, .{});
+    defer compiler.deinit();
+    try t.expectError(error.AmbiguousContract, p.compileContract(&compiler, "Counter", .{}));
+}
+
+test "remapped external libraries are always read from disk after a dependency changes" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpPath(&tmp);
+    defer t.allocator.free(root);
+    try tmp.dir.createDirPath(t.io, "src");
+    try tmp.dir.createDirPath(t.io, "lib/base");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "remappings.txt", .data = "# imported dependency\n@dep/=lib/base/\n" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "src/Derived.sol", .data = "import '@dep/Base.sol'; contract Derived is Counter {}" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "lib/base/Base.sol", .data = contract });
+    var p = try tevm.Project.open(t.allocator, t.io, root, .foundry);
+    defer p.deinit();
+    var c = Compiler.init(t.allocator, t.io, .{});
+    defer c.deinit();
+    var before = try p.compileContract(&c, "Derived", .{ .metadata_hash = .none });
+    defer before.deinit();
+    try expectSuccess(before);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "lib/base/Base.sol", .data = "contract Counter { uint public changed; }" });
+    var after = try p.compileContract(&c, "Derived", .{ .metadata_hash = .none });
+    defer after.deinit();
+    try expectSuccess(after);
+    try t.expect(!after.cache_hit);
+    try t.expect(!std.mem.eql(u8, before.contracts[0].deployed_bytecode.?.bytes, after.contracts[0].deployed_bytecode.?.bytes));
+}

@@ -13,6 +13,7 @@ pub const Options = struct {
     /// Supplying a root enables filesystem imports and bypasses memoization.
     base_path: ?String = null,
     include_paths: []const String = &.{},
+    allow_paths: []const String = &.{},
 };
 
 fn send(io: Io, file: Io.File, input: String) !void {
@@ -30,14 +31,23 @@ pub fn run(
 ) ![]u8 {
     var args: std.ArrayList(String) = .empty;
     defer args.deinit(allocator);
+    var allowed: ?[]u8 = null;
+    defer if (allowed) |paths| allocator.free(paths);
     const vyper = language == .vyper;
     try args.appendSlice(allocator, &.{ if (vyper) options.vyper else options.solc, "--standard-json" });
     if (!vyper) {
         if (options.base_path) |path| {
             try args.appendSlice(allocator, &.{ "--base-path", path });
             for (options.include_paths) |inc| try args.appendSlice(allocator, &.{ "--include-path", inc });
+            if (options.allow_paths.len != 0) {
+                for (options.allow_paths) |item| {
+                    if (item.len == 0 or std.mem.findScalar(u8, item, ',') != null) return error.InvalidPath;
+                }
+                allowed = try std.mem.join(allocator, ",", options.allow_paths);
+                try args.appendSlice(allocator, &.{ "--allow-paths", allowed.? });
+            }
         } else {
-            if (options.include_paths.len != 0) return error.MissingBasePath;
+            if (options.include_paths.len != 0 or options.allow_paths.len != 0) return error.MissingBasePath;
             try args.append(allocator, "--no-import-callback");
         }
     }

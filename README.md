@@ -103,7 +103,7 @@ npx skills add evmts/compiler --skill tevm-compiler
 
 | Gate | Reproduce | Scope |
 | --- | --- | --- |
-| Formal and memory audit | `bash scripts/verify.sh` | 14 Lean theorems and 6 Z3 models, source pins, drift injection and 27-module [memory review](MEMORY.md) |
+| Formal and memory audit | `bash scripts/verify.sh` | 14 Lean theorems and 6 Z3 models, source pins, drift injection and 42-module [memory review](MEMORY.md) |
 | Rust properties | `cargo test --locked` | Tree renumbering, replacement snapshots, instrumentation and contract values |
 | Solidity differential | `node scripts/fuzz.mjs` | Seeded valid and malformed inputs through cached and uncached native builds |
 | Benchmarks | `node bench/run.mjs --json` | Interleaved compile, stitch and instrumentation with output equality, percentiles and IQR |

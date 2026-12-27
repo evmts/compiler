@@ -1,0 +1,300 @@
+//! Filesystem project inventory and compiler settings. No JavaScript config
+//! evaluation, shell interpolation, implicit installation or process-wide cwd changes.
+const std = @import("std");
+const toml = @import("toml");
+const Input = @import("Input.zig");
+const Output = @import("Output.zig");
+const Options = @import("Process.zig").Options;
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const Dir = Io.Dir;
+const String = []const u8;
+const path = std.fs.path;
+const Project = @This();
+
+pub const Layout = enum { synthetic, foundry, hardhat };
+
+pub const Paths = struct {
+    root: String,
+    cache: String,
+    artifacts: String,
+    build_infos: String,
+    sources: String,
+    tests: String,
+    scripts: String,
+    libraries: []const String,
+    include_paths: []const String,
+    allowed_paths: []const String,
+    virtual_sources: ?String,
+};
+
+const Profile = struct {
+    src: String = "src",
+    out: String = "out",
+    @"test": String = "test",
+    script: String = "script",
+    cache_path: String = "cache",
+    libs: []const String = &.{"lib"},
+    remappings: []const String = &.{},
+    include_paths: []const String = &.{},
+    allow_paths: []const String = &.{},
+    solc_version: ?String = null,
+    solc: ?String = null,
+    evm_version: ?String = null,
+    evm: struct { version: ?String = null } = .{},
+    optimizer: bool = false,
+    optimizer_runs: u32 = 200,
+    via_ir: ?bool = null,
+};
+
+const Foundry = struct {
+    profile: struct { default: Profile = .{} } = .{},
+};
+
+const BuildInfo = struct {
+    solcVersion: ?String = null,
+    input: struct {
+        settings: struct {
+            optimizer: ?Input.Settings.Optimizer = null,
+            evmVersion: ?String = null,
+            viaIR: ?bool = null,
+            remappings: []const String = &.{},
+        } = .{},
+    } = .{},
+};
+
+arena: *std.heap.ArenaAllocator,
+layout: Layout,
+paths: Paths,
+settings: Input.Settings,
+solc_version: ?String,
+
+pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project {
+    const arena = try allocator.create(std.heap.ArenaAllocator);
+    errdefer allocator.destroy(arena);
+    arena.* = .init(allocator);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+    if (root.len == 0 or std.mem.findScalar(u8, root, 0) != null) return error.InvalidPath;
+    const absolute = try Dir.cwd().realPathFileAlloc(io, root, a);
+    const dir = try Dir.openDirAbsolute(io, absolute, .{});
+    defer dir.close(io);
+    const profile: Profile = switch (layout) {
+        .foundry => try loadFoundry(a, io, dir),
+        .hardhat => .{ .src = "contracts", .out = "artifacts", .libs = &.{"node_modules"} },
+        .synthetic => .{ .src = ".", .out = ".tevm/out", .cache_path = ".tevm/cache", .libs = &.{}, .script = "scripts" },
+    };
+    const artifacts = try resolve(a, absolute, profile.out);
+    const build_infos = try resolve(a, artifacts, "build-info");
+    var settings: Input.Settings = .{};
+    var version: ?String = null;
+    switch (layout) {
+        .synthetic => {},
+        .foundry => {
+            version = profile.solc_version orelse profile.solc;
+            settings = .{
+                .optimizer = .{ .enabled = profile.optimizer, .runs = profile.optimizer_runs },
+                .evm_version = profile.evm_version orelse profile.evm.version,
+                .via_ir = profile.via_ir,
+                .remappings = profile.remappings,
+            };
+            if (settings.remappings.len == 0) settings.remappings = try loadRemappings(a, io, dir);
+        },
+        .hardhat => if (try latestBuildInfo(a, io, build_infos)) |info| {
+            const opts = info.input.settings;
+            version = info.solcVersion;
+            settings = .{
+                .optimizer = opts.optimizer,
+                .evm_version = opts.evmVersion,
+                .via_ir = opts.viaIR,
+                .remappings = opts.remappings,
+            };
+        },
+    }
+    if (version) |v| _ = std.SemanticVersion.parse(v) catch return error.InvalidCompilerVersion;
+    const paths: Paths = .{
+        .root = absolute,
+        .cache = try path.join(a, &.{ try resolve(a, absolute, profile.cache_path), "solidity-files-cache.json" }),
+        .artifacts = artifacts,
+        .build_infos = build_infos,
+        .sources = try resolve(a, absolute, profile.src),
+        .tests = try resolve(a, absolute, profile.@"test"),
+        .scripts = try resolve(a, absolute, profile.script),
+        .libraries = try resolveAll(a, absolute, profile.libs, false),
+        .include_paths = try resolveAll(a, absolute, profile.include_paths, false),
+        .allowed_paths = try resolveAll(a, absolute, profile.allow_paths, true),
+        .virtual_sources = if (layout == .synthetic) try resolve(a, absolute, ".tevm/virtual-sources") else null,
+    };
+    return .{ .arena = arena, .paths = paths, .layout = layout, .settings = settings, .solc_version = version };
+}
+
+pub fn deinit(self: *Project) void {
+    const a = self.arena.child_allocator;
+    self.arena.deinit();
+    a.destroy(self.arena);
+    self.* = undefined;
+}
+
+fn loadFoundry(a: Allocator, io: Io, dir: Dir) !Profile {
+    const bytes = dir.readFileAlloc(io, "foundry.toml", a, .limited(1024 * 1024)) catch |err| switch (err) {
+        error.FileNotFound => return .{},
+        else => return err,
+    };
+    var parser = toml.Parser(Foundry).init(a);
+    defer parser.deinit();
+    // The nested parser arena is entirely backed by the project's arena.
+    const result = try parser.parseString(bytes);
+    return result.value.profile.default;
+}
+
+fn loadRemappings(a: Allocator, io: Io, dir: Dir) ![]const String {
+    const bytes = dir.readFileAlloc(io, "remappings.txt", a, .limited(1024 * 1024)) catch |err| switch (err) {
+        error.FileNotFound => return &.{},
+        else => return err,
+    };
+    var lines = std.mem.tokenizeScalar(u8, bytes, '\n');
+    var result: std.ArrayList(String) = .empty;
+    while (lines.next()) |line| {
+        const value = std.mem.trim(u8, line, " \t\r");
+        if (value.len == 0 or value[0] == '#') continue;
+        if (std.mem.findScalar(u8, value, '=') == null) return error.InvalidRemapping;
+        try result.append(a, value);
+    }
+    return result.items;
+}
+
+fn latestBuildInfo(a: Allocator, io: Io, folder: String) !?BuildInfo {
+    const dir = Dir.openDirAbsolute(io, folder, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return null,
+        else => return err,
+    };
+    defer dir.close(io);
+    var iterator = dir.iterate();
+    var newest: i96 = std.math.minInt(i96);
+    var filename: ?String = null;
+    while (try iterator.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".json")) continue;
+        const time = (try dir.statFile(io, entry.name, .{})).mtime.toNanoseconds();
+        if (time < newest or (time == newest and filename != null and std.mem.lessThan(u8, entry.name, filename.?))) continue;
+        filename = try a.dupe(u8, entry.name);
+        newest = time;
+    }
+    const bytes = try dir.readFileAlloc(io, filename orelse return null, a, .limited(128 * 1024 * 1024));
+    return try std.json.parseFromSliceLeaky(BuildInfo, a, bytes, .{ .ignore_unknown_fields = true });
+}
+
+fn resolve(a: Allocator, base: String, value: String) !String {
+    if (value.len == 0 or std.mem.findScalar(u8, value, 0) != null) return error.InvalidPath;
+    return path.resolveAlloc(a, &.{ base, value });
+}
+
+fn resolveAll(a: Allocator, root: String, paths: []const String, with_root: bool) ![]const String {
+    const items = try a.alloc(String, paths.len + @as(usize, @intFromBool(with_root)));
+    for (paths, 0..) |value, i| items[i] = try resolve(a, root, value);
+    if (with_root) items[paths.len] = root;
+    return items;
+}
+
+fn less(_: void, a: String, b: String) bool {
+    return std.mem.lessThan(u8, a, b);
+}
+
+/// Returns sorted absolute paths. The caller owns the array and its strings.
+pub fn sourceFiles(self: Project, a: Allocator, io: Io, language: Input.Language) ![]const String {
+    const dir = try Dir.openDirAbsolute(io, self.paths.sources, .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walkSelectively(a);
+    defer walker.deinit();
+    var files: std.ArrayList(String) = .empty;
+    errdefer {
+        for (files.items) |item| a.free(item);
+        files.deinit(a);
+    }
+    while (try walker.next(io)) |item| {
+        if (item.kind == .directory) {
+            if (item.basename[0] == '.' or std.mem.eql(u8, item.basename, "node_modules")) continue;
+            try walker.enter(io, item);
+        } else if (item.kind == .file) {
+            const lang = Input.Language.fromPath(item.path) catch continue;
+            if (lang != language) continue;
+            try files.ensureUnusedCapacity(a, 1);
+            files.appendAssumeCapacity(try path.join(a, &.{ self.paths.sources, item.path }));
+        }
+    }
+    std.mem.sortUnstable(String, files.items, {}, less);
+    return files.toOwnedSlice(a);
+}
+
+pub fn effectiveSettings(self: Project, overrides: Input.Settings) Input.Settings {
+    if (overrides.json != null) return overrides;
+    var merged = overrides;
+    if (merged.optimizer == null) merged.optimizer = self.settings.optimizer;
+    if (merged.evm_version == null) merged.evm_version = self.settings.evm_version;
+    if (merged.via_ir == null) merged.via_ir = self.settings.via_ir;
+    if (merged.remappings.len == 0) merged.remappings = self.settings.remappings;
+    return merged;
+}
+
+/// Resolve explicit project version pins before executing compiler code.
+pub fn checkVersion(self: Project, allocator: Allocator, io: Io, options: Options) !void {
+    const expected = self.solc_version orelse return;
+    if (options.solc.len == 0 or std.mem.findScalar(u8, options.solc, 0) != null) return error.InvalidArgument;
+    const result = try std.process.run(allocator, io, .{
+        .argv = &.{ options.solc, "--version" },
+        .stdout_limit = .limited(4096),
+        .stderr_limit = .limited(4096),
+    });
+    defer allocator.free(result.stdout);
+    defer allocator.free(result.stderr);
+    if (!result.term.success()) return error.CompilerProcessFailed;
+    const marker = "Version: ";
+    const index = std.mem.find(u8, result.stdout, marker) orelse return error.MissingCompilerVersion;
+    const tail = result.stdout[index + marker.len ..];
+    const actual = tail[0 .. std.mem.findAny(u8, tail, "+ \t\r\n") orelse tail.len];
+    if (!std.mem.eql(u8, expected, actual)) return error.CompilerVersionMismatch;
+}
+
+pub fn compileProject(self: Project, compiler: anytype, overrides: Input.Settings) !Output {
+    const a = compiler.allocator;
+    var scratch: std.heap.ArenaAllocator = .init(a);
+    defer scratch.deinit();
+    const files = try self.sourceFiles(scratch.allocator(), compiler.io, .solidity);
+    try self.checkVersion(a, compiler.io, compiler.options);
+    const settings = self.effectiveSettings(overrides);
+    var result = try compiler.compileFiles(.cwd(), files, settings);
+    // A project can import a library outside the enumerated source tree.
+    // Let solc resolve that import under the explicit project root. A disk
+    // callback can observe changing files, so its result is never memoized.
+    if (compiler.options.base_path == null) {
+        for (result.diagnostics) |diagnostic| {
+            if (diagnostic.error_code != 6275) continue;
+            result.deinit();
+            var options = compiler.options;
+            options.base_path = self.paths.root;
+            options.include_paths = try std.mem.concat(scratch.allocator(), String, &.{
+                self.paths.include_paths, self.paths.libraries,
+            });
+            options.allow_paths = self.paths.allowed_paths;
+            var resolver = @TypeOf(compiler.*).init(a, compiler.io, options);
+            defer resolver.deinit();
+            return resolver.compileFiles(.cwd(), files, settings);
+        }
+    }
+    return result;
+}
+
+pub fn compileContract(self: Project, compiler: anytype, name: String, overrides: Input.Settings) !Output {
+    var out = try self.compileProject(compiler, overrides);
+    errdefer out.deinit();
+    if (out.hasCompilerErrors()) return out;
+    var selected: ?usize = null;
+    for (out.contracts, 0..) |contract, i| {
+        if (std.mem.eql(u8, name, contract.name)) {
+            if (selected != null) return error.AmbiguousContract;
+            selected = i;
+        }
+    }
+    const index = selected orelse return error.ContractNotFound;
+    out.contracts = out.contracts[index..][0..1];
+    return out;
+}

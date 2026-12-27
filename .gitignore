@@ -57,3 +57,4 @@ Thumbs.db
 # Zig compiler
 .zig-cache/
 zig-out/
+zig-pkg/
