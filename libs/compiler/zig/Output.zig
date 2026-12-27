@@ -49,12 +49,66 @@ pub const Diagnostic = struct {
 };
 
 pub const Contract = struct {
+    pub const Address = [20]u8;
     name: String,
     source_path: String,
+    address: ?Address = null,
     abi: ?Value,
     creation_bytecode: ?Bytecode,
     deployed_bytecode: ?Bytecode,
     raw: Value,
+
+    /// Value updates borrow the original output and any replacement bytes.
+    /// The raw backend response is always preserved as emitted.
+    pub fn withAddress(self: Contract, address: ?Address) Contract {
+        var next = self;
+        next.address = address;
+        return next;
+    }
+
+    pub fn withCreationBytecode(self: Contract, bytecode: ?Bytecode) Contract {
+        var next = self;
+        next.creation_bytecode = bytecode;
+        return next;
+    }
+
+    pub fn withDeployedBytecode(self: Contract, bytecode: ?Bytecode) Contract {
+        var next = self;
+        next.deployed_bytecode = bytecode;
+        return next;
+    }
+
+    /// Serialize a detached snapshot, retaining compiler-specific fields on raw.
+    pub fn toJson(self: Contract, a: Allocator) ![]u8 {
+        const evm = field(self.raw, "evm") orelse Value.null;
+        const creation = field(evm, "bytecode") orelse Value.null;
+        const deployed = field(evm, "deployedBytecode") orelse Value.null;
+        var address_buf: [42]u8 = undefined;
+        const address = if (self.address) |addr| try std.fmt.bufPrint(&address_buf, "0x{x}", .{&addr}) else null;
+        return std.json.Stringify.valueAlloc(a, .{
+            .name = self.name,
+            .sourcePath = self.source_path,
+            .address = address,
+            .abi = self.abi,
+            .creationBytecode = self.creation_bytecode,
+            .deployedBytecode = self.deployed_bytecode,
+            .creationSourceMap = field(creation, "sourceMap"),
+            .immutableReferences = field(deployed, "immutableReferences"),
+            .methodIdentifiers = field(evm, "methodIdentifiers"),
+            .gasEstimates = field(evm, "gasEstimates"),
+            .functionDebugData = field(creation, "functionDebugData"),
+            .opcodes = field(creation, "opcodes"),
+            .assembly = field(evm, "assembly"),
+            .legacyAssembly = field(evm, "legacyAssembly"),
+            .metadata = field(self.raw, "metadata"),
+            .storageLayout = field(self.raw, "storageLayout"),
+            .userdoc = field(self.raw, "userdoc"),
+            .devdoc = field(self.raw, "devdoc"),
+            .ir = field(self.raw, "ir"),
+            .irOptimized = field(self.raw, "irOptimized"),
+            .ewasm = field(self.raw, "ewasm"),
+        }, .{ .emit_null_optional_fields = false });
+    }
 
     fn parse(allocator: Allocator, path: String, name: String, value: Value) !Contract {
         if (value != .object) return error.InvalidContract;
@@ -92,6 +146,15 @@ fn text(object: Value, key: String) ?String {
     return if (value == .string) value.string else null;
 }
 
+fn checkDepth(value: std.json.Value, depth: usize) !void {
+    if (depth > 192) return error.OutputTooDeep;
+    switch (value) {
+        .array => |list| for (list.items) |item| try checkDepth(item, depth + 1),
+        .object => |obj| for (obj.values()) |item| try checkDepth(item, depth + 1),
+        else => {},
+    }
+}
+
 pub fn parse(allocator: Allocator, json: String) !Output {
     const arena = try allocator.create(std.heap.ArenaAllocator);
     errdefer allocator.destroy(arena);
@@ -100,6 +163,7 @@ pub fn parse(allocator: Allocator, json: String) !Output {
     const a = arena.allocator();
     const root = try std.json.parseFromSliceLeaky(Value, a, json, .{ .allocate = .alloc_always });
     if (root != .object) return error.InvalidOutput;
+    try checkDepth(root, 0);
     var diagnostics: []Diagnostic = &.{};
     if (field(root, "errors")) |errors| {
         if (errors != .array) return error.InvalidOutput;
@@ -175,4 +239,51 @@ test "malformed compiler output cannot masquerade as successful compilation" {
     try t.expectError(error.InvalidDiagnostic, parse(t.allocator,
         \\{"errors":[{"severity":"unknown","message":"message"}]}
     ));
+}
+
+test "immutable contract updates and the serialized address and bytecode are independent" {
+    const t = std.testing;
+    var out = try parse(t.allocator, example);
+    defer out.deinit();
+    const original = out.contract("a.sol", "C").?;
+    var address: Contract.Address = @splat(0xaa);
+    const updated = original.withAddress(address).withCreationBytecode(null).withDeployedBytecode(.fromBytes(&.{ 0, 255 }));
+    address[0] = 0;
+    const bytes = try updated.toJson(t.allocator);
+    defer t.allocator.free(bytes);
+    const parsed = try std.json.parseFromSlice(Value, t.allocator, bytes, .{});
+    defer parsed.deinit();
+    try t.expectEqualStrings("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", text(parsed.value, "address").?);
+    try t.expect(field(parsed.value, "creationBytecode") == null);
+    const deployed = field(parsed.value, "deployedBytecode").?;
+    try t.expectEqualStrings("0x00ff", text(deployed, "hex").?);
+    try t.expectEqual(255, field(deployed, "bytes").?.array.items[1].integer);
+    try t.expect(original.creation_bytecode != null and original.address == null and original.deployed_bytecode == null);
+}
+
+test "reject deeply nested backend data before serialization" {
+    try std.testing.expectError(error.OutputTooDeep, parse(std.testing.allocator, "{\"sources\":{},\"extra\":" ++ @as([220]u8, @splat('[')) ++ "0" ++ @as([220]u8, @splat(']')) ++ "}"));
+}
+
+test "fuzz compiler responses and decoded contract projections" {
+    try std.testing.fuzz({}, struct {
+        fn run(_: void, smith: *std.testing.Smith) !void {
+            const t = std.testing;
+            var buf: [4096]u8 = undefined;
+            const len = smith.sliceWithHash(&buf, 0x8212);
+            var out = parse(t.allocator, buf[0..len]) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => return,
+            };
+            defer out.deinit();
+            for (out.contracts) |item| {
+                try t.expect(out.contract(item.source_path, item.name) != null);
+                const encoded = try item.toJson(t.allocator);
+                defer t.allocator.free(encoded);
+                const json = try std.json.parseFromSlice(Value, t.allocator, encoded, .{});
+                defer json.deinit();
+                try t.expectEqualStrings(item.name, text(json.value, "name").?);
+            }
+        }
+    }.run, .{ .corpus = &.{ example, "{\"sources\":{}}", "{\"errors\":[{\"severity\":\"error\",\"message\":\"bad\"}]}" } });
 }

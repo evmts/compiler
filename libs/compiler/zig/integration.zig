@@ -334,3 +334,40 @@ test "constructor visibility survives target analysis and fragment injection" {
     try expectSuccess(output);
     try t.expect(output.contracts[0].creation_bytecode.?.bytes.len != 0);
 }
+
+test "validated output, typed contract and native build records have independent lifetimes" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var path: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = path[0..try tmp.dir.realPath(t.io, &path)];
+    var project = try tevm.Project.open(t.allocator, t.io, root, .synthetic);
+    defer project.deinit();
+    var compiler = Compiler.init(t.allocator, t.io, .{ .capture_input = true });
+    defer compiler.deinit();
+    var ast = try tevm.Ast.fromSource(&compiler, contract);
+    defer ast.deinit();
+    try ast.injectShadow(&compiler, "function second() external pure returns(uint) { return 2; }", .{});
+    {
+        var out = try ast.compileAndValidate(&compiler, .{});
+        defer out.deinit();
+        try expectSuccess(out);
+        try project.writeBuildInfo(t.allocator, t.io, "0.8.30", out);
+        try project.writeArtifacts(t.allocator, t.io, out);
+        try t.expectError(error.InvalidCompilerVersion, project.writeBuildInfo(t.allocator, t.io, "../bad", out));
+        const deployed = out.contracts[0].withAddress(@splat(0x11));
+        try t.expect(deployed.address != null and out.contracts[0].address == null);
+        const snapshot = try deployed.toJson(t.allocator);
+        defer t.allocator.free(snapshot);
+        try t.expect(std.mem.find(u8, snapshot, "second") != null);
+    }
+    try ast.injectShadow(&compiler, "function second() external pure returns(uint) { return 3; }", .{});
+    const before = try ast.toJson(t.allocator);
+    defer t.allocator.free(before);
+    var failure = try ast.compileAndValidate(&compiler, .{});
+    defer failure.deinit();
+    try t.expect(failure.hasCompilerErrors());
+    try t.expectError(error.CompilationFailed, project.writeArtifacts(t.allocator, t.io, failure));
+    const after = try ast.toJson(t.allocator);
+    defer t.allocator.free(after);
+    try t.expectEqualStrings(before, after);
+}

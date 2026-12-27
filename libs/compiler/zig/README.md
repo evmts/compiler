@@ -73,6 +73,19 @@ const b = out.contract("B.sol", "B") orelse return error.MissingContract;
   bound serialized data. Use OS process isolation and resource limits when
   compiling untrusted inputs.
 
+### Contract values
+
+Use the returned value directly or derive an immutable copy with another
+address, creation bytecode or deployed bytecode. Addresses have 20 bytes.
+Replacement bytecode borrows caller memory. Every view borrows the original
+result, while the serialized snapshot belongs to the caller.
+
+```zig
+const deployed = b.withAddress(@splat(0x11)).withCreationBytecode(null);
+const snapshot = try deployed.toJson(allocator);
+defer allocator.free(snapshot);
+```
+
 ### Retaining a decoded snapshot
 
 Call `compileWithMemo(language, sources, settings, token)` with the
@@ -107,6 +120,7 @@ zig build test -Dfilter="fuzz bytecode" --fuzz=10000
 zig build test -Dfilter="fuzz standard JSON" --fuzz=10000
 zig build test -Dfilter="fuzz control flow" --fuzz=10000
 zig build test -Dfilter="fuzz memo" --fuzz=10000
+zig build test -Dfilter="fuzz compiler responses" --fuzz=10000
 bash scripts/verify.sh
 ```
 
@@ -152,10 +166,14 @@ try ast.injectShadowAtEdges(&compiler, "read()", .{
     .before = &.{"uint saved = x;"},
     .after = &.{"require(x == saved);"},
 });
-try ast.validate(&compiler);
-var result = try ast.compile(&compiler, .{});
+var result = try ast.compileAndValidate(&compiler, .{});
 defer result.deinit();
+if (result.hasCompilerErrors()) return error.CompilationFailed;
 ```
+
+`compileAndValidate` runs solc once, retains resolved types on success and
+returns independently owned diagnostics and contracts. Failed compilation
+leaves the original tree unchanged. Use `validate` if you only need types.
 
 Use `fromJson` for a serialized SourceUnit and `injectShadowAst` for a
 pre-parsed unit containing a contract named `__AstFragment`. Shadow
@@ -197,6 +215,13 @@ JavaScript configuration is never executed. Reopen after a settings change.
 Source files are reread in sorted order on each call. Use `compileProject`
 for all Solidity sources. A contract name must be unique. Selection narrows
 `output.contracts` and keeps the complete backend response in `output.raw`.
+
+To publish a successful output, call
+`project.writeArtifacts(allocator, io, output)`. Enable `capture_input` in
+the compiler options to also use
+`project.writeBuildInfo(allocator, io, "0.8.30", output)`. Pass the actual
+compiler version. Both operations publish files atomically in the project's
+artifact and build-info directories.
 
 Per-call settings take precedence over project defaults. An explicit
 project version must match the executable. If a source import is missing

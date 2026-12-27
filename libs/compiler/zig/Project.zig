@@ -343,3 +343,58 @@ pub fn compileContract(self: Project, compiler: anytype, name: String, overrides
     out.contracts = out.contracts[index..][0..1];
     return out;
 }
+
+fn encode(a: Allocator, value: anytype) ![]u8 {
+    return std.json.Stringify.valueAlloc(a, value, .{ .emit_null_optional_fields = false });
+}
+
+fn publish(io: Io, output_path: String, bytes: String) !void {
+    var tmp = try Dir.cwd().createFileAtomic(io, output_path, .{ .make_path = true, .replace = true });
+    defer tmp.deinit(io);
+    try tmp.file.writeStreamingAll(io, bytes);
+    try tmp.replace(io);
+}
+
+const Sha256 = std.crypto.hash.sha2.Sha256;
+
+/// Write the exact standard JSON input and output from one compilation.
+/// The caller must enable Options.capture_input and supply the selected version.
+pub fn writeBuildInfo(project: Project, a: Allocator, io: Io, release: String, out: Output) !void {
+    if (out.hasCompilerErrors()) return error.CompilationFailed;
+    const version = try @import("Solc.zig").releaseVersion(release);
+    const input = out.input orelse return error.MissingCompilerInput;
+    const raw = try encode(a, out.raw);
+    defer a.free(raw);
+    var h = Sha256.init(.{});
+    h.update(version);
+    h.update(input);
+    h.update(raw);
+    const id = try std.fmt.allocPrint(a, "{x}", .{&h.finalResult()});
+    defer a.free(id);
+    const filename = try std.fmt.allocPrint(a, "tevm-{s}.json", .{id});
+    defer a.free(filename);
+    const output_path = try std.fs.path.join(a, &.{ project.paths.build_infos, filename });
+    defer a.free(output_path);
+    const bytes = try std.fmt.allocPrint(a, "{{\"id\":\"{s}\",\"solcVersion\":\"{s}\",\"input\":{s},\"output\":{s}}}", .{ id, version, input, raw });
+    defer a.free(bytes);
+    try publish(io, output_path, bytes);
+}
+
+/// Publish only the contracts in the selected result, one file at a time.
+pub fn writeArtifacts(project: Project, a: Allocator, io: Io, out: Output) !void {
+    if (out.hasCompilerErrors()) return error.CompilationFailed;
+    for (out.contracts) |contract| {
+        // Compiler output and source path strings never become path components.
+        var h = Sha256.init(.{});
+        h.update(contract.source_path);
+        h.update(&.{0});
+        h.update(contract.name);
+        const filename = try std.fmt.allocPrint(a, "{x}.json", .{&h.finalResult()});
+        defer a.free(filename);
+        const output_path = try std.fs.path.join(a, &.{ project.paths.artifacts, "tevm-zig", filename });
+        defer a.free(output_path);
+        const data = try encode(a, .{ .sourcePath = contract.source_path, .contractName = contract.name, .contract = contract.raw });
+        defer a.free(data);
+        try publish(io, output_path, data);
+    }
+}

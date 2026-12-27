@@ -162,6 +162,25 @@ pub fn compile(self: Ast, compiler: anytype, settings: Input.Settings) !Output {
     return compiler.compileSource(.solidity_ast, json, settings);
 }
 
+/// Recompile exactly once and install the resolved source unit on success.
+/// Compiler diagnostics leave the target untouched. The output and the
+/// edited AST have independent lifetimes and can be destroyed in any order.
+pub fn compileAndValidate(self: *Ast, compiler: anytype, settings: Input.Settings) !Output {
+    var out = try self.compile(compiler, settings);
+    errdefer out.deinit();
+    if (out.hasCompilerErrors()) return out;
+    const unit = out.ast(Input.Language.solidity.virtualName()) orelse return error.MissingAst;
+    const a = self.arena.child_allocator;
+    const high = try tree.check(a, unit);
+    var next = try init(a);
+    errdefer next.deinit();
+    next.unit = try tree.copy(next.arena.allocator(), unit);
+    next.ids.high = high;
+    self.deinit();
+    self.* = next;
+    return out;
+}
+
 /// Recompile to populate type information. Use compile for full diagnostics.
 pub fn validate(self: *Ast, compiler: anytype) !void {
     const next = try takeOutput(try self.compile(compiler, .{}));

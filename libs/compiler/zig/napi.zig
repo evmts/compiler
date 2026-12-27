@@ -154,15 +154,6 @@ fn encode(a: Allocator, value: anytype) !String {
     return std.json.Stringify.valueAlloc(a, value, .{ .emit_null_optional_fields = false });
 }
 
-fn checkDepth(value: std.json.Value, depth: usize) !void {
-    if (depth > 192) return error.OutputTooDeep;
-    switch (value) {
-        .array => |list| for (list.items) |item| try checkDepth(item, depth + 1),
-        .object => |obj| for (obj.values()) |item| try checkDepth(item, depth + 1),
-        else => {},
-    }
-}
-
 fn loadFiles(a: Allocator, io: std.Io, req: Request, language: *tevm.Language) ![]const tevm.Source {
     var remaining: usize = (tevm.Config{}).max_input_bytes;
     const sources = try a.alloc(tevm.Source, req.files.len);
@@ -202,36 +193,6 @@ fn persist(a: Allocator, io: std.Io, project: tevm.Project, source: String, cont
     try publish(io, source, content, true);
     try publish(io, path, try encode(a, raw), true);
     try publish(io, project.paths.cache, "{\"format\":\"tevm-zig-1\",\"artifacts\":\".tevm/out/tevm-zig\"}", false);
-}
-
-const Sha256 = std.crypto.hash.sha2.Sha256;
-
-fn writeBuildInfo(a: Allocator, io: std.Io, project: tevm.Project, version: String, out: tevm.Output) !void {
-    const input = out.input orelse return error.MissingCompilerInput;
-    const raw = try encode(a, out.raw);
-    var h = Sha256.init(.{});
-    h.update(version);
-    h.update(input);
-    h.update(raw);
-    const id = try std.fmt.allocPrint(a, "{x}", .{&h.finalResult()});
-    const filename = try std.fmt.allocPrint(a, "tevm-{s}.json", .{id});
-    const path = try std.fs.path.join(a, &.{ project.paths.build_infos, filename });
-    const bytes = try std.fmt.allocPrint(a, "{{\"id\":\"{s}\",\"solcVersion\":\"{s}\",\"input\":{s},\"output\":{s}}}", .{ id, version, input, raw });
-    try publish(io, path, bytes, true);
-}
-
-fn writeArtifacts(a: Allocator, io: std.Io, project: tevm.Project, out: tevm.Output) !void {
-    for (out.contracts) |contract| {
-        // Compiler output and source path strings never become path components.
-        var h = Sha256.init(.{});
-        h.update(contract.source_path);
-        h.update(&.{0});
-        h.update(contract.name);
-        const filename = try std.fmt.allocPrint(a, "{x}.json", .{&h.finalResult()});
-        const path = try std.fs.path.join(a, &.{ project.paths.artifacts, "tevm-zig", filename });
-        const data = try encode(a, .{ .sourcePath = contract.source_path, .contractName = contract.name, .contract = contract.raw });
-        try publish(io, path, data, true);
-    }
 }
 
 fn dispatch(s: *Session, a: Allocator, req: Request) !String {
@@ -274,14 +235,13 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
                 else => unreachable,
             };
             defer out.deinit();
-            try checkDepth(out.raw, 0);
             if (!req.no_artifacts and !out.hasCompilerErrors()) {
                 if (project) |workspace| {
                     if (req.op == .project or req.op == .contract) {
-                        if (!out.cache_hit) try writeArtifacts(a, compiler.io, workspace, out);
+                        if (!out.cache_hit) try workspace.writeArtifacts(gpa, compiler.io, out);
                     }
                     if (req.build_info and language != .vyper) {
-                        try writeBuildInfo(a, compiler.io, workspace, s.init_options.version.?, out);
+                        try workspace.writeBuildInfo(gpa, compiler.io, s.init_options.version.?, out);
                     }
                 }
             }

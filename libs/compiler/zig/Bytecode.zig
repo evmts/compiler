@@ -22,6 +22,20 @@ pub fn toHex(self: Bytecode, allocator: Allocator) ![]u8 {
     return std.fmt.allocPrint(allocator, "0x{x}", .{self.bytes});
 }
 
+/// Bytecode is binary, even when its contents happen to be valid UTF-8.
+pub fn jsonStringify(self: Bytecode, j: *std.json.Stringify) !void {
+    try j.beginObject();
+    try j.objectField("hex");
+    try j.beginWriteRaw();
+    try j.writer.print("\"0x{x}\"", .{self.bytes});
+    j.endWriteRaw();
+    try j.objectField("bytes");
+    try j.beginArray();
+    for (self.bytes) |byte| try j.write(byte);
+    try j.endArray();
+    try j.endObject();
+}
+
 test "hex accepts prefixed, bare and empty values, rejects malformed input" {
     const t = std.testing;
     for ([_][]const u8{ "0x", "", "00", "aAbB", "0x00FF" }) |text| {
