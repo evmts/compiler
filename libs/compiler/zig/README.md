@@ -1,0 +1,112 @@
+# Native Tevm compiler
+
+This module implements the standard JSON bridge in Zig 0.17.1. It has no
+Cargo, Foundry, Node, or libc dependency. It runs trusted local solc and
+Vyper executables. Native CI targets Linux x86-64 and local development
+also covers macOS arm64.
+
+## First compilation
+
+From the repository root with solc 0.8.30 on PATH, run `zig build example`.
+[The example](example.zig) compiles a Solidity contract and prints
+`Answer has N bytes of deployed code`, where N is positive. If you see
+`FileNotFound`, check `solc --version` in the same shell. On Linux x86-64,
+`bash -e scripts/install-solc.sh` installs checksum-verified binaries in
+`~/.svm`. Add a symlink named `solc` in a directory on PATH or pass an
+absolute path in `Options.solc`. Vyper 0.4.3 is required for integration
+tests. Compiler initialization never downloads or executes an installer.
+
+Use the root package as a Zig dependency. Pass
+`b.dependency("tevm_compiler", .{ .target = target, .optimize = optimize }).module("tevm_compiler")`
+to your module's `addImport` under the name `tevm_compiler`.
+
+```zig
+var compiler = tevm.Compiler(.{ .cache_bytes = 0 }).init(allocator, io, .{});
+defer compiler.deinit();
+var out = try compiler.compileSources(.solidity, &.{
+    .{ .path = "A.sol", .content = "contract A {}" },
+    .{ .path = "B.sol", .content = "import './A.sol'; contract B is A {}" },
+}, .{ .optimizer = .{ .enabled = true, .runs = 200 } });
+defer out.deinit();
+if (out.hasCompilerErrors()) return error.CompilationFailed;
+const b = out.contract("B.sol", "B") orelse return error.MissingContract;
+```
+
+## API and ownership
+
+- `Compiler(config)` specializes the backend and limits at compile time.
+  Each instance has a single owner. Use separate instances for concurrent
+  calls. The allocator, I/O implementation, option strings, environment and
+  selected compiler executable must remain stable throughout its lifetime.
+- `compileSource` uses a virtual filename. `compileSources` preserves the
+  supplied names. `compileFiles` reads relative to the given directory
+  and infers the language from .sol, .json (Solidity AST), .yul or .vy.
+  Pass `.solidity_ast` with a serialized source unit to compile an AST.
+- The default solc invocation disables filesystem imports. Supply the whole
+  graph as a source map or explicitly opt in with `base_path` and optional
+  `include_paths`. Vyper uses its own import rules. A directory argument
+  does not sandbox filesystem access. Treat paths and executables as trusted.
+- `Settings.json` replaces all typed settings, including output selection,
+  with a complete backend settings object. Missing fields use compiler
+  defaults. The typed options support optimizer, EVM version, IR pipeline,
+  remappings, metadata hash and parse-only output.
+- Zig errors report invalid requests, I/O failures or malformed responses.
+  Inspect `out.diagnostics` and `out.hasCompilerErrors()` for source failures.
+  Contracts are identified by source and name. Missing fields and unlinked
+  bytecode are optional. Read `contract.raw` and `out.raw` for the complete
+  standard JSON data, including link references and backend-specific fields.
+- Results own their data even after eviction or compiler destruction. Call
+  `deinit` exactly once per result. Views expire with that result. For
+  standalone bytecode, `fromBytes` borrows, `fromHex` allocates the returned
+  bytes, and `toHex` allocates the returned string.
+- A single exact request/response pair up to 16 MiB is memoized per instance.
+  The key is the entire encoded request. Source order can affect hits.
+  Filesystem imports, Vyper and unsuccessful compiles bypass admission.
+  Use `clearCache` or recreate the instance after replacing an executable.
+  There is no persistent cache migration. The input and output byte limits
+  bound serialized data. Use OS process isolation and resource limits when
+  compiling untrusted inputs.
+
+## Migration and verification
+
+Keep the existing Node/Bun entry point for Foundry and Hardhat project
+discovery, version installation and AST edits during the migration. The Zig
+module has no npm release yet. Switching back leaves no persistent state.
+Remove the checkout's Zig output and local cache with `rm -rf zig-out .zig-cache`
+when finished.
+
+```sh
+zig build test integration --summary all
+zig build test -Dfilter="fuzz bytecode" --fuzz=10000
+zig build test -Dfilter="fuzz standard JSON" --fuzz=10000
+bash scripts/verify.sh
+```
+
+The last command needs Z3, Python 3 and Lean 4.35.0 via elan. Lean models
+cache validity for fixed deterministic backends, exact key equality and
+admission bounds. Z3 checks 64-bit capacity arithmetic and ASCII nibble
+conversion. These models cover selected properties. File digests detect
+changes that require review. Neither establishes equivalence of the entire
+program to its model.
+
+For cross-language checks, build the Rust release binding from this checkout
+and install solc 0.8.30 in its SVM cache. Point `TEVM_SOLC` to that same
+binary. In CI the existing Rust debug build serves as the correctness oracle.
+Use a release build for timing.
+
+```sh
+pnpm nx run compiler:build:production
+zig build probe -Doptimize=ReleaseFast
+TEVM_SOLC="$HOME/.svm/0.8.30/solc-0.8.30" node bench/compare.mjs --differential
+TEVM_SOLC="$HOME/.svm/0.8.30/solc-0.8.30" node bench/compare.mjs > timings.json
+```
+
+The comparison checks ABIs, full creation and deployed bytecode with metadata
+hashing off, and error messages. Each of five workloads runs uncached and
+warm in four alternating batches, with three warmups per batch and 24 or 100
+timed samples. Output includes raw nanoseconds and millisecond p50, p95, p99
+and IQR. The timer excludes startup of the harness, correctness checks and
+snapshot conversion. It includes the Rust N-API call or the direct Zig API
+call. Rust uses project caching and Zig uses an in-memory memo. These timings
+measure the two caller paths, including different cache and binding costs.
+Use `--smoke` only to check that the harness works.

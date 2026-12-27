@@ -53,3 +53,7 @@ Thumbs.db
 .tevm/
 
 *.node
+
+# Zig compiler
+.zig-cache/
+zig-out/

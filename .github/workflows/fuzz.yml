@@ -13,7 +13,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: bash -e scripts/install-solc.sh
       - run: bash -e scripts/install-vyper.sh
+      - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Select the checksum-verified solc for Zig
+        run: |
+          mkdir -p "$RUNNER_TEMP/solc-bin"
+          ln -s "$HOME/.svm/0.8.30/solc-0.8.30" "$RUNNER_TEMP/solc-bin/solc"
+          echo "$RUNNER_TEMP/solc-bin" >> "$GITHUB_PATH"
+      - run: zig fmt --check build.zig build.zig.zon libs/compiler/zig
+      - run: zig build example test integration --summary all
+      - run: zig build test -Dfilter="fuzz bytecode" --fuzz=10000
+      - run: zig build test -Dfilter="fuzz standard JSON" --fuzz=10000
       - run: cargo test --locked snapshot_properties
       - run: pnpm run test:fuzz
       - run: pnpm nx run compiler:build
       - run: node scripts/fuzz.mjs
+      - run: zig build probe -Doptimize=ReleaseFast
+      - run: node bench/compare.mjs --differential
+      - run: node bench/compare.mjs --smoke

@@ -53,3 +53,58 @@ theorem hook_order (before body tail : List Nat) (i : Nat) (hi : i < body.length
     (before ++ body ++ tail)[before.length + i]? = body[i]? := by
   rw [List.getElem?_append_left (by simp; omega), List.getElem?_append_right (by omega)]
   simp
+
+/- For one fixed executable, the serialized request is the key. Only
+    hermetic jobs have a response that is a function of that key alone. -/
+namespace Memo
+
+variable {Key Response : Type} [DecidableEq Key]
+
+def Valid (compile : Key → Response) (entry : Option (Key × Response)) : Prop :=
+  ∀ k r, entry = some (k, r) → r = compile k
+
+def lookup (entry : Option (Key × Response)) (eligible : Bool) (key : Key) : Option Response :=
+  match entry with
+  | none => none
+  | some (k, r) => if eligible && k == key then some r else none
+
+theorem hit_correct (compile : Key → Response) (entry : Option (Key × Response))
+    (eligible : Bool) (key : Key) (response : Response)
+    (valid : Valid compile entry) (hit : lookup entry eligible key = some response) :
+    eligible = true ∧ response = compile key := by
+  cases entry with
+  | none => simp [lookup] at hit
+  | some pair =>
+    obtain ⟨k, r⟩ := pair
+    have hr := valid k r rfl
+    simp [lookup] at hit
+    obtain ⟨⟨he, hk⟩, hv⟩ := hit
+    exact ⟨he, by rw [← hv, hr, hk]⟩
+
+def update (entry : Option (Key × Response)) (admit : Bool)
+    (key : Key) (response : Response) :=
+  if admit then some (key, response) else entry
+
+omit [DecidableEq Key] in
+theorem update_preserves (compile : Key → Response) (entry : Option (Key × Response))
+    (admit : Bool) (key : Key) (response : Response)
+    (valid : Valid compile entry) (correct : admit = true → response = compile key) :
+    Valid compile (update entry admit key response) := by
+  cases admit with
+  | false => exact valid
+  | true =>
+    intro k r stored
+    simp [update] at stored
+    obtain ⟨rfl, rfl⟩ := stored
+    exact correct rfl
+
+theorem admission_bound (request response budget : Nat) :
+    (request ≤ budget ∧ response ≤ budget - request) ↔ request + response ≤ budget := by
+  omega
+
+end Memo
+
+/-- The two base-16 digits of a byte reconstruct that byte in order. -/
+theorem byte_digits (byte : Nat) (bounded : byte < 256) :
+    byte / 16 < 16 ∧ byte % 16 < 16 ∧ (byte / 16) * 16 + byte % 16 = byte := by
+  omega

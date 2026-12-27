@@ -14,5 +14,13 @@
   "paths": {
     "source": "6adcea8b10c8ae22668edcb0804d4b53395c7df3ba50760561aaf688e23c2394",
     "proof": "c8982bf9d3292c73f59eb7326efadbdc877eff48b64a424a243f4f78ccb4ab3a"
+  },
+  "cache": {
+    "source": "64279d154683637ccd8ca744270263ec3c3e2926677370e86ae370432399ba1c",
+    "proof": "31e81e1963e12d5351b9663cc653540343bf235580c7f77cda6b6ec47447325a"
+  },
+  "hex": {
+    "source": "042ad93fa5bff6ab66eb953bc7b5b729c1a63b966d37b2e5fcf9fd29ed1cddd1",
+    "proof": "149bc413967afa804e12b0f63d24c0a5e881f318758123f631c460b032324b58"
   }
 }

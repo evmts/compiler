@@ -1,0 +1,77 @@
+//! Run a trusted local compiler with standard JSON over pipes. No shell,
+//! temporary source files, or implicit network/version installation.
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const String = []const u8;
+const Language = @import("Input.zig").Language;
+
+pub const Options = struct {
+    solc: String = "solc",
+    vyper: String = "vyper",
+    /// null makes solc hermetic: imports must be supplied in the source map.
+    /// Supplying a root enables filesystem imports and bypasses memoization.
+    base_path: ?String = null,
+    include_paths: []const String = &.{},
+};
+
+fn send(io: Io, file: Io.File, input: String) !void {
+    defer file.close(io);
+    try file.writeStreamingAll(io, input);
+}
+
+pub fn run(
+    allocator: Allocator,
+    io: Io,
+    options: Options,
+    language: Language,
+    input: String,
+    max_output_bytes: usize,
+) ![]u8 {
+    var args: std.ArrayList(String) = .empty;
+    defer args.deinit(allocator);
+    const vyper = language == .vyper;
+    try args.appendSlice(allocator, &.{ if (vyper) options.vyper else options.solc, "--standard-json" });
+    if (!vyper) {
+        if (options.base_path) |path| {
+            try args.appendSlice(allocator, &.{ "--base-path", path });
+            for (options.include_paths) |inc| try args.appendSlice(allocator, &.{ "--include-path", inc });
+        } else {
+            if (options.include_paths.len != 0) return error.MissingBasePath;
+            try args.append(allocator, "--no-import-callback");
+        }
+    }
+    for (args.items) |arg| if (arg.len == 0 or std.mem.findScalar(u8, arg, 0) != null) return error.InvalidArgument;
+    var child = try std.process.spawn(io, .{
+        .argv = args.items,
+        .stdin = .pipe,
+        .stdout = .pipe,
+        .stderr = .pipe,
+        .create_no_window = true,
+    });
+    defer child.kill(io);
+    // A compiler may write diagnostics before consuming all of stdin. Drain
+    // both output streams while feeding it, even for inputs larger than a pipe.
+    var writer = try io.concurrent(send, .{ io, child.stdin.?, input });
+    child.stdin = null;
+    errdefer {
+        child.kill(io);
+        writer.cancel(io) catch {};
+    }
+    var buffer: Io.File.MultiReader.Buffer(2) = undefined;
+    var reader: Io.File.MultiReader = undefined;
+    reader.init(allocator, io, buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
+    defer reader.deinit();
+    while (reader.fill(4096, .none)) |_| {
+        if (reader.reader(0).buffered().len > max_output_bytes or
+            reader.reader(1).buffered().len > 1024 * 1024) return error.StreamTooLong;
+    } else |err| switch (err) {
+        error.EndOfStream => {},
+        else => return err,
+    }
+    try reader.checkAnyError();
+    try writer.await(io);
+    const term = try child.wait(io);
+    if (!term.success()) return error.CompilerProcessFailed;
+    return reader.toOwnedSlice(0);
+}

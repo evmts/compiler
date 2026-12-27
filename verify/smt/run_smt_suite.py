@@ -10,10 +10,12 @@ parser.add_argument("--check", action="store_true", help="only verify source and
 args = parser.parse_args()
 pins = json.loads((here / "model_pins.json").read_text())
 sources = dict(ids="ast/utils", snapshot="ast/stitcher", hooks="ast/instrumenter", paths="internal/path")
+sources = {name: f"src/{module}.rs" for name, module in sources.items()}
+sources.update(cache="zig/Compiler.zig", hex="zig/Bytecode.zig")
 if pins.keys() != sources.keys() or {p.stem for p in (here / "proofs").glob("*.smt2")} != sources.keys():
     raise SystemExit("Incomplete proof inventory")
 for name, source in sources.items():
-    path = here.parents[1] / f"libs/compiler/src/{source}.rs"
+    path = here.parents[1] / f"libs/compiler/{source}"
     proof = here / "proofs" / (name + ".smt2")
     for file, key in [(path, "source"), (proof, "proof")]:
         if hashlib.sha256(file.read_bytes()).hexdigest() != pins[name][key]:

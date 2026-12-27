@@ -6,8 +6,11 @@ python3 verify/smt/run_smt_suite.py
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   cp -R verify libs "$tmp/"
-  echo '// drift' >> "$tmp/libs/compiler/src/ast/utils.rs"
-  if python3 "$tmp/verify/smt/run_smt_suite.py" --check; then exit 1; fi
+  for source in src/ast/utils.rs zig/Compiler.zig zig/Bytecode.zig; do
+    echo '// drift' >> "$tmp/libs/compiler/$source"
+    if python3 "$tmp/verify/smt/run_smt_suite.py" --check; then exit 1; fi
+    cp "libs/compiler/$source" "$tmp/libs/compiler/$source"
+  done
 )
 cd verify/lean
 lake build
