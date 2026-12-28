@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "26.15.1"
-      - run: node --test --test-concurrency=1 bench/workload.test.mjs scripts/check-release.test.mjs
+      - run: node --test --test-concurrency=1 bench/workload.test.mjs scripts/check-release.test.mjs scripts/scripts.test.mjs
       - uses: smithersai/action/docs/native@201f5da6e2334d60b13ad220f33c391a5403cbab
         with:
           base: ${{ github.event.pull_request.base.sha || github.event.before }}

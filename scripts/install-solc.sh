@@ -1,13 +1,27 @@
-install_solc() {
-  local version="$1" commit="$2" checksum="$3" binary
-  binary="$HOME/.svm/$version/solc-$version"
-  mkdir -p "$(dirname "$binary")"
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Replace an installed compiler only after the download passes its checksum and
+# reports the requested version, so a failed run leaves the old binary intact.
+install_solc() (
+  local version="$1" commit="$2" checksum="$3" dir binary reported expected
+  dir="$HOME/.svm/$version"
+  mkdir -p "$dir"
+  binary=$(mktemp "$dir/.solc.XXXXXX")
+  trap 'rm -f -- "$binary"' EXIT
   curl --fail --silent --show-error --location --retry 3 \
     "https://binaries.soliditylang.org/linux-amd64/solc-linux-amd64-v$version+commit.$commit" \
     --output "$binary"
-  printf '%s  %s\n' "$checksum" "$binary" | sha256sum --check
+  printf '%s  %s\n' "$checksum" "$binary" | sha256sum --check -
   chmod +x "$binary"
-}
+  reported=$("$binary" --version)
+  expected="Version: $version+commit.$commit"
+  if [[ "${reported##*$'\n'}" != "$expected" && "${reported##*$'\n'}" != "$expected".* ]]; then
+    echo "Expected solc $expected, got: $reported" >&2
+    exit 1
+  fi
+  mv -f -- "$binary" "$dir/solc-$version"
+)
 install_solc 0.4.11 68ef5810 0a8d138ee245039e6f8312edc024ba3c4739cc3c013b47dc7fc9196a2e327fea
 install_solc 0.4.26 4563c3fc 5d577b3f7918dd735ab157e2f37a21d06c90469f13868359874f15184f2fa4d0
 install_solc 0.5.17 d19bba13 c35ce7a4d3ffa5747c178b1e24c8541b2e5d8a82c1db3719eb4433a1f19e16f3

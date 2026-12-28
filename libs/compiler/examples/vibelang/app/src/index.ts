@@ -1,6 +1,11 @@
 import { Counter } from './Counter.sol'
 
-const word = (value: bigint) => value.toString(16).padStart(64, '0')
+const word = (value: bigint) => {
+	if (value < 0n || value >= 2n ** 256n) {
+		throw new RangeError(`uint256 out of range: ${value}`)
+	}
+	return value.toString(16).padStart(64, '0')
+}
 
 // Renaming a function or changing its parameters in Counter.sol makes these
 // lookups a type error here.
