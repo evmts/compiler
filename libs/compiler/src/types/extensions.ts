@@ -150,14 +150,17 @@ export interface Contract<
   readonly irOptimized: FieldValue<Map, "irOptimized">;
   readonly ewasm: FieldValue<Map, "ewasm">;
   readonly creationSourceMap: FieldValue<Map, "creationSourceMap">;
-  withAddress<Next extends `0x${string}` | null | undefined = undefined>(
-    address?: Next
+  withAddress(): Contract<Name, UpdateMap<Map, "address", undefined>>;
+  withAddress<Next extends `0x${string}` | null | undefined>(
+    address: Next
   ): Contract<Name, UpdateMap<Map, "address", Next>>;
-  withCreationBytecode<Next extends Uint8Array | string | null | undefined = undefined>(
-    bytecode?: Next
+  withCreationBytecode(): Contract<Name, UpdateMap<Map, "creationBytecode", undefined>>;
+  withCreationBytecode<Next extends Uint8Array | string | null | undefined>(
+    bytecode: Next
   ): Contract<Name, UpdateMap<Map, "creationBytecode", Next>>;
-  withDeployedBytecode<Next extends Uint8Array | string | null | undefined = undefined>(
-    bytecode?: Next
+  withDeployedBytecode(): Contract<Name, UpdateMap<Map, "deployedBytecode", undefined>>;
+  withDeployedBytecode<Next extends Uint8Array | string | null | undefined>(
+    bytecode: Next
   ): Contract<Name, UpdateMap<Map, "deployedBytecode", Next>>;
   toJson(): ContractSnapshot<Name, Map>;
 }

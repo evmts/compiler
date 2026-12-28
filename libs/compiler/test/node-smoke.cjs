@@ -1784,15 +1784,22 @@ test('Vyper accepts nested Solidity selectors and preserves virtual imports with
 	const direct = new Compiler({ language: 'vyper' }).compileSource(code, opts)
 	assert.equal(direct.hasCompilerErrors(), false, JSON.stringify(direct.diagnostics))
 	assert.ok(Object.values(direct.artifact.contracts)[0].creationBytecode)
-	const out = compiler.compileSources(
-		{
-			'pkg/calc.vy': code.replace('@external', '@internal'),
-			'entry.vy': 'from pkg import calc\n@external\n@pure\ndef result() -> uint256:\n    return calc.answer()\n',
-		},
-		opts,
-	)
-	assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.diagnostics))
-	assert.ok(out.artifacts['entry.vy'].contracts.entry.creationBytecode)
+	for (const session of [
+		compiler,
+		Compiler.fromRoot(root, { includePaths: ['lib'] }),
+		Compiler.fromRoot(root, { libraryPaths: ['lib'] }),
+		Compiler.fromRoot(root, { vyperSettings: { searchPaths: ['lib'] } }),
+	]) {
+		const out = session.compileSources(
+			{
+				'pkg/calc.vy': code.replace('@external', '@internal'),
+				'entry.vy': 'from pkg import calc\n@external\n@pure\ndef result() -> uint256:\n    return calc.answer()\n',
+			},
+			opts,
+		)
+		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.diagnostics))
+		assert.ok(out.artifacts['entry.vy'].contracts.entry.creationBytecode)
+	}
 	assert.equal(opts.vyperSettings.outputSelection['*']['*'].length, 4)
 })
 
@@ -1870,4 +1877,159 @@ test('explicit solc versions are validated before project pins and after file la
 		() => new Compiler({ language: 'vyper' }).compileFiles([file], unavailable),
 		/Solc 999\.0\.0 is not installed\. Call installSolcVersion first\./,
 	)
+})
+
+test('absolute contexts and prefixes match project-relative disk inputs', {
+	skip: process.platform === 'win32',
+}, (t) => {
+	const root = workspace(t),
+		dir = join(root, 'contracts') + '/',
+		file = join(dir, 'A.sol'),
+		lib = join(dir, 'B.sol')
+	mkdirSync(dir)
+	writeFileSync(lib, 'contract B {}')
+	const compiler = Compiler.fromHardhatRoot(root)
+	for (const [src, map] of [
+		['pkg/B.sol', dir + ':pkg/=' + dir],
+		['./Old.sol', dir + 'Old.sol=' + lib],
+		['pkg/B.sol', dir + ':pkg/=contracts/'],
+		['./Old.sol', dir + ':' + dir + 'Old.sol=contracts/B.sol'],
+	]) {
+		writeFileSync(file, 'import "' + src + '"; contract A is B {}')
+		const opts = { solcSettings: { remappings: [map] } }
+		for (const out of [
+			compiler.compileFiles([file, lib], opts),
+			compiler.compileProject(opts),
+			compiler.compileContract('A', opts),
+			compiler.compileFiles([file, lib], { solcSettings: { ...opts.solcSettings, metadata: {} } }),
+		]) {
+			assert.equal(out.hasCompilerErrors(), false, map + ': ' + JSON.stringify(out.errors))
+			assert.ok(out.artifacts[file].contracts.A.creationBytecode)
+		}
+	}
+})
+
+test('nested malformed Hardhat settings cannot pin a different compiler', (t) => {
+	const root = workspace(t),
+		h = join(root, 'artifacts/build-info')
+	mkdirSync(h, { recursive: true })
+	mkdirSync(join(root, 'contracts'))
+	writeFileSync(join(root, 'contracts/A.sol'), 'pragma solidity 0.8.30; contract A{}')
+	for (const settings of [
+		{ optimizer: { enabled: true, details: 'bad' } },
+		{ optimizer: { details: { yulDetails: { optimizerSteps: 42 } } } },
+		{ debug: { debugInfo: 42 } },
+		{ modelChecker: { contracts: 'bad' } },
+		{ metadata: { bytecodeHash: 55 } },
+		{ metadata: 'bad' },
+		{ libraries: { 'L.sol': { L: 'bad' } } },
+		{ remappings: ['broken'] },
+		{ viaIR: 'not-boolean' },
+	]) {
+		writeFileSync(join(h, 'aborted.json'), JSON.stringify({ solcVersion: '0.8.20', input: { settings } }))
+		const c = Compiler.fromHardhatRoot(root, { solcVersion: '0.8.30' })
+		assert.ok(c.compileProject().artifact.contracts.A)
+	}
+})
+
+test('an empty version cannot replace an AST or modify its members', () => {
+	const ast = new Ast().fromSource('contract A{}'),
+		original = ast.sourceUnit()
+	assert.throws(() => ast.fromSource('contract B{}', { solcVersion: '' }), /Failed to parse solc version/)
+	assert.throws(() => ast.injectShadow('event B();', { solcVersion: '  ' }), /Failed to parse solc version/)
+	assert.deepEqual(ast.sourceUnit(), original)
+})
+
+test('backend availability follows inferred input language on overrides', (t) => {
+	const root = workspace(t),
+		file = join(root, 'Entry.vy'),
+		code = 'x: public(uint256)\n'
+	writeFileSync(file, code)
+	const version = { solcVersion: '999.0.0' },
+		s = new Compiler({ cacheEnabled: false })
+	for (const out of [s.compileFiles([file], version), s.compileSources({ 'Entry.vy': code }, version)])
+		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+	writeFileSync(join(root, 'A.sol'), 'contract A{}')
+	const v = Compiler.fromRoot(root, { language: 'vyper', ...version })
+	for (const run of [
+		() => v.compileSource('contract A{}', { language: 'solidity' }),
+		() => v.compileSources({ 'A.sol': 'contract A{}' }),
+		() => v.compileSource('object "Y" {code {stop()}}', { language: 'yul' }),
+		() => v.compileProject({ language: 'solidity' }),
+		() => v.compileContract('A', { language: 'solidity' }),
+	])
+		assert.throws(run, /Solc 999\.0\.0 is not installed/)
+	assert.throws(
+		() => v.compileFiles([file], { vyperSettings: { path: join(root, 'no-vyper') } }),
+		/Failed to initialise Vyper compiler/,
+	)
+})
+
+test('contract imports retain linked bytes and validate typed maps', () => {
+	const { Contract } = require('..')
+	const object = '73' + '11'.repeat(20) + '00',
+		linkReferences = { 'L.sol': { L: [{ start: 1, length: 20 }] } },
+		code = { object, linkReferences }
+	const raw = { abi: [], storageLayout: { storage: [] }, evm: { bytecode: code, deployedBytecode: code } }
+	const contract = Contract.fromSolcContractOutput('A', raw)
+	assert.equal(contract.creationBytecode.hex, '0x' + object)
+	assert.equal(contract.toJson().deployedBytecode.hex, '0x' + object)
+	assert.deepEqual(contract.storageLayout.types, {})
+	assert.equal(raw.storageLayout.types, undefined)
+	for (const evm of [
+		{ methodIdentifiers: { 'f()': 1234 } },
+		{ gasEstimates: 'bad' },
+		{ gasEstimates: { external: { 'f()': 123 } } },
+		{ bytecode: { object: '00', linkReferences: { x: 'bad' } } },
+		{ bytecode: { object: '00', sourceMap: 4 } },
+		{ assembly: 5 },
+		{ deployedBytecode: { object, immutableReferences: { 42: ['bad'] } } },
+	])
+		assert.throws(() => Contract.fromSolcContractOutput('A', { abi: [], evm }), /Failed to parse contract JSON/)
+})
+
+test('workspace package links admit the imported package without its siblings', {
+	skip: process.platform === 'win32',
+}, (t) => {
+	const { symlinkSync } = require('node:fs')
+	for (const [name, foundry] of [
+		['pkg', false],
+		['@scope/pkg', false],
+		['pkg', true],
+	]) {
+		const parent = workspace(t),
+			root = join(parent, 'app'),
+			pkg = join(parent, 'packages', 'shared')
+		const libs = join(root, foundry ? 'lib' : 'node_modules'),
+			src = join(root, foundry ? 'src' : 'contracts')
+		mkdirSync(src, { recursive: true })
+		mkdirSync(join(libs, name.startsWith('@') ? '@scope' : ''), { recursive: true })
+		const dir = foundry ? join(pkg, 'src') : pkg
+		mkdirSync(dir, { recursive: true })
+		symlinkSync(pkg, join(libs, name), 'dir')
+		const file = join(src, 'A.sol'),
+			lib = join(dir, 'L.sol')
+		writeFileSync(lib, 'import "./Base.sol";library L {function f() external pure returns(uint){return Base.f();}}')
+		writeFileSync(join(dir, 'Base.sol'), 'library Base{function f()internal pure returns(uint){return 42;}}')
+		writeFileSync(
+			file,
+			'import "' + name + '/L.sol";contract A{function f() external pure returns(uint){return L.f();}}',
+		)
+		const c = foundry ? Compiler.fromFoundryRoot(root) : Compiler.fromHardhatRoot(root)
+		const address = '39'.repeat(20),
+			opts = { solcSettings: { libraries: { [lib]: { L: '0x' + address } } }, buildInfoEnabled: true }
+		for (const out of [c.compileProject(opts), c.compileContract('A', opts), c.compileFiles([file], opts)]) {
+			assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+			assert.ok(out.artifacts[file].contracts.A.creationBytecode.hex.includes(address))
+		}
+		assert.ok(c.compileContract('L').artifact.contracts.L)
+		const other = join(parent, 'packages', 'Other.sol')
+		writeFileSync(other, 'contract Other{}')
+		symlinkSync(other, join(dir, 'Outside.sol'))
+		for (const path of [name + '/Outside.sol', other]) {
+			writeFileSync(file, 'import "' + path + '";contract A is Other{}')
+			assert.ok(c.compileProject().hasCompilerErrors(), path)
+			assert.throws(() => c.compileContract('Other'), /No contract found/)
+		}
+	}
 })

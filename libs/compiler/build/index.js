@@ -65,18 +65,14 @@ function call(session, req) {
 					: err.message
 		if (req.op === 'hex') message = `Invalid hex-encoded bytecode: ${err.message}`
 		if (err.code === 'InvalidCompilerVersion') {
-			message = `Failed to parse solc version: unexpected character '${req.target?.[0] ?? ''}' while parsing major version number`
+			message =
+				req.target === ''
+					? 'Failed to parse solc version: empty string, expected a semver version'
+					: `Failed to parse solc version: unexpected character '${req.target?.[0] ?? ''}' while parsing major version number`
 		}
 		if (err.code === 'FileNotFound' && req.op === 'files') {
 			const missing = req.files.find((file) => !require('node:fs').existsSync(file))
 			if (missing) message = `Failed to read source file ${missing}: No such file or directory (os error 2)`
-			else {
-				// File language is inferred in Zig. A Vyper session can
-				// still need solc for a Solidity file or a serialized AST.
-				const { version } = call(session, { op: 'defaults' })
-				if (!Compiler.isSolcVersionInstalled(version))
-					message = `Solc ${version} is not installed. Call installSolcVersion first.`
-			}
 		}
 		if (err.code === 'ContractNotFound') {
 			message =
@@ -285,14 +281,14 @@ function settings(opts, language, { requireAst = false, withMetadata = false, vi
 }
 
 let contractLogging
-function open(opts, project, overrideVersion = false) {
+function open(opts, project, { overrideVersion = false, requireSolc = opts.language !== 'vyper' } = {}) {
 	checkOptions(opts)
 	const version = opts.solcVersion?.trim().replace(/^v/, '')
 	const preflight = version ?? '0.8.30'
 	// Validate explicit versions even when a project pin takes precedence.
 	const available = version == null ? undefined : Compiler.isSolcVersionInstalled(version)
 	const check = (release) => {
-		if (opts.language !== 'vyper' && !(release === version ? available : Compiler.isSolcVersionInstalled(release))) {
+		if (requireSolc && !(release === version ? available : Compiler.isSolcVersionInstalled(release))) {
 			throw new Error(`Solc ${release} is not installed. Call installSolcVersion first.`)
 		}
 	}
@@ -376,7 +372,6 @@ class Compiler {
 			solcSettings: mergeSettings(base.solcSettings, opts.solcSettings),
 			vyperSettings: mergeSettings(base.vyperSettings, opts.vyperSettings),
 		}
-		const inheritLibraries = this.#project.layout !== 'synthetic' && options.libraryPaths == null
 		const projectBuild = req.op === 'project' || req.op === 'contract'
 		if (projectBuild && options.language && options.language !== 'solidity')
 			throw new Error('Project builds support Solidity only. Use compileFiles for other languages.')
@@ -386,7 +381,11 @@ class Compiler {
 			['cacheEnabled', 'vyperSettings', 'includePaths', 'allowPaths', 'libraryPaths', 'ignoredPaths'].some(
 				(key) => opts[key] != null && opts[key] !== base[key],
 			)
-				? open(options, this.#project, opts.solcVersion != null)
+				? open(options, this.#project, {
+						overrideVersion: opts.solcVersion != null,
+						// For disk inputs Zig infers the backend from the file.
+						requireSolc: req.op !== 'files' && req.language !== 'vyper',
+					})
 				: this.#session
 		if (this.#project.layout !== 'synthetic') {
 			const { settings: profile, standard, libraries } = call(session, { op: 'defaults' })
@@ -427,7 +426,7 @@ class Compiler {
 			// builds return compact artifacts by default.
 			settings: settings(options, req.op === 'files' ? 'solidity' : language, {
 				withMetadata: !projectBuild && this.#project.layout === 'foundry',
-				virtual: req.op === 'compile' && inheritLibraries && options.libraryPaths?.length > 0,
+				virtual: req.op === 'compile',
 			}),
 			vyper_settings: req.op === 'files' ? settings(options, 'vyper') : undefined,
 			no_artifacts: options.noArtifacts,
@@ -541,7 +540,7 @@ class Ast {
 			solcSettings: mergeSettings(base.solcSettings, opts?.solcSettings),
 		}
 		checkAstLanguage(options)
-		const session = opts?.solcVersion ? open(options) : parse ? this.#defaults.session : this.#session
+		const session = opts?.solcVersion != null ? open(options) : parse ? this.#defaults.session : this.#session
 		const unit = call(session, {
 			op,
 			settings:
@@ -647,7 +646,13 @@ function bytecode(value) {
 }
 
 function linked(code) {
-	if (!code || Object.keys(code.linkReferences ?? {}).length || /__.{36}__/s.test(code.object)) return
+	// A linker may retain relocation offsets after substituting addresses.
+	if (
+		!code ||
+		/__.{36}__/s.test(code.object) ||
+		(code.object?.includes('__') && Object.keys(code.linkReferences ?? {}).length)
+	)
+		return
 	return bytecode(code.object)
 }
 
@@ -666,7 +671,11 @@ function snapshot(name, value, sourcePath, sourceId, project) {
 		metadata: value.metadata,
 		userdoc: value.userdoc,
 		devdoc: value.devdoc,
-		storageLayout: value.storageLayout,
+		storageLayout: value.storageLayout && {
+			...value.storageLayout,
+			storage: value.storageLayout.storage ?? [],
+			types: value.storageLayout.types ?? {},
+		},
 		immutableReferences: Object.keys(deployed?.immutableReferences ?? {}).length
 			? deployed.immutableReferences
 			: undefined,
@@ -707,8 +716,33 @@ function checkContractOutput(value) {
 	for (const field of ['evm', 'userdoc', 'devdoc', 'storageLayout', 'ewasm']) {
 		if (value[field] != null && !record(value[field])) throw new TypeError(`Expected ${field} to be an object.`)
 	}
-	const { bytecode, deployedBytecode } = value.evm ?? {}
+	const isString = (v) => typeof v === 'string'
+	const isMap = (v, check) => record(v) && Object.values(v).every(check)
+	const isOffset = (v) => Number.isSafeInteger(v) && v >= 0
+	const slots = (v) =>
+		Array.isArray(v) && v.every((item) => record(item) && isOffset(item.start) && isOffset(item.length))
+	const evm = value.evm ?? {}
+	const { bytecode, deployedBytecode, methodIdentifiers, gasEstimates } = evm
+	if (methodIdentifiers != null && !isMap(methodIdentifiers, isString))
+		throw new TypeError('Invalid method identifiers.')
+	if (gasEstimates != null) {
+		if (!record(gasEstimates)) throw new TypeError('Invalid gas estimates.')
+		for (const name of ['creation', 'internal', 'external']) {
+			if (gasEstimates[name] != null && !isMap(gasEstimates[name], isString))
+				throw new TypeError('Invalid gas estimates.')
+		}
+	}
+	const layout = value.storageLayout
+	if ((layout?.storage != null && !Array.isArray(layout.storage)) || (layout?.types != null && !record(layout.types)))
+		throw new TypeError('Invalid storage layout.')
+	if (evm.assembly != null && !isString(evm.assembly)) throw new TypeError('Invalid assembly.')
+	if (deployedBytecode?.immutableReferences != null && !isMap(deployedBytecode.immutableReferences, slots))
+		throw new TypeError('Invalid immutable references.')
 	for (const code of [bytecode, deployedBytecode, deployedBytecode?.bytecode]) {
+		if (code?.linkReferences != null && !isMap(code.linkReferences, (libs) => isMap(libs, slots)))
+			throw new TypeError('Invalid link references.')
+		if ((code?.sourceMap != null && !isString(code.sourceMap)) || (code?.opcodes != null && !isString(code.opcodes)))
+			throw new TypeError('Invalid bytecode metadata.')
 		if (code != null && (!record(code) || (code.object != null && typeof code.object !== 'string')))
 			throw new TypeError('Invalid bytecode object.')
 	}

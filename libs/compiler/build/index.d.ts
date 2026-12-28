@@ -157,16 +157,19 @@ export interface Contract<
   readonly ewasm: FieldValue<Map, "ewasm">;
   readonly creationSourceMap: FieldValue<Map, "creationSourceMap">;
   /** Return a new wrapper with the address field updated. */
-  withAddress<Next extends `0x${string}` | null | undefined = undefined>(
-    address?: Next
+  withAddress(): Contract<Name, UpdateMap<Map, "address", undefined>>;
+  withAddress<Next extends `0x${string}` | null | undefined>(
+    address: Next
   ): Contract<Name, UpdateMap<Map, "address", Next>>;
   /** Set the creation bytecode from bytes or hex. Omit the argument to clear it. */
-  withCreationBytecode<Next extends Uint8Array | string | null | undefined = undefined>(
-    bytecode?: Next
+  withCreationBytecode(): Contract<Name, UpdateMap<Map, "creationBytecode", undefined>>;
+  withCreationBytecode<Next extends Uint8Array | string | null | undefined>(
+    bytecode: Next
   ): Contract<Name, UpdateMap<Map, "creationBytecode", Next>>;
   /** Set the deployed bytecode from bytes or hex. Omit the argument to clear it. */
-  withDeployedBytecode<Next extends Uint8Array | string | null | undefined = undefined>(
-    bytecode?: Next
+  withDeployedBytecode(): Contract<Name, UpdateMap<Map, "deployedBytecode", undefined>>;
+  withDeployedBytecode<Next extends Uint8Array | string | null | undefined>(
+    bytecode: Next
   ): Contract<Name, UpdateMap<Map, "deployedBytecode", Next>>;
   /** Serialise the wrapper back into a plain `ContractState` snapshot. */
   toJson(): ContractSnapshot<Name, Map>;
@@ -643,10 +646,9 @@ export interface VyperCompilerConfig {
   /** Additional import search paths for Vyper. Relative entries are resolved from the project root. */
   searchPaths?: string[] | undefined
   /**
-   * Fine-grained Vyper output selection map. Defaults to Foundry's aggregate selection (`abi`,
-   * `evm.bytecode`, `metadata`).
+   * Native Vyper output lists by source or nested Solidity-style selectors.
    */
-  outputSelection?: import('./solc-settings').OutputSelection | undefined
+  outputSelection?: Record<string, readonly string[]> | import('./solc-settings').OutputSelection | undefined
   /** Enables experimental Vyper codegen features. Disabled by default. */
   experimentalCodegen?: boolean | undefined
 }

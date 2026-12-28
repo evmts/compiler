@@ -377,3 +377,14 @@ type _SourceSnapshot = Expect<
 >
 const restoredSolc = new Contract(contractFromSolc.toJson())
 type _RestoredSolcGetter = Expect<Equal<typeof restoredSolc.deployedBytecode, ContractBytecode | null>>
+
+// @ts-expect-error An explicit non-null field type requires a matching value.
+full.withCreationBytecode<string>(undefined)
+// @ts-expect-error Omitting the argument clears the bytecode.
+full.withDeployedBytecode<Uint8Array>()
+// @ts-expect-error A cleared address cannot have a non-nullable type.
+full.withAddress<'0x11'>()
+const nativeVyper = { outputSelection: { '*': ['abi', 'evm.bytecode.object'] } } as const
+type _NativeVyperSelection = Expect<
+	typeof nativeVyper extends import('../build/index.js').VyperCompilerConfig ? true : false
+>

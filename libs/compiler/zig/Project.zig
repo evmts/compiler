@@ -52,13 +52,53 @@ const Foundry = struct {
     profile: struct { default: Profile = .{} } = .{},
 };
 
+// Hardhat settings are forwarded verbatim. Check nested shapes first so
+// a partial write cannot supply a version pin without usable settings.
 const StandardSettings = struct {
-    optimizer: ?Input.Settings.Optimizer = null,
+    optimizer: ?struct {
+        enabled: bool = false,
+        runs: u32 = 200,
+        details: ?struct {
+            peephole: ?bool = null,
+            inliner: ?bool = null,
+            jumpdestRemover: ?bool = null,
+            orderLiterals: ?bool = null,
+            deduplicate: ?bool = null,
+            cse: ?bool = null,
+            constantOptimizer: ?bool = null,
+            simpleCounterForLoopUncheckedIncrement: ?bool = null,
+            yul: ?bool = null,
+            yulDetails: ?struct { stackAllocation: ?bool = null, optimizerSteps: ?String = null } = null,
+        } = null,
+    } = null,
+    debug: ?struct {
+        revertStrings: ?enum { default, strip, debug, verboseDebug } = null,
+        debugInfo: ?[]const String = null,
+    } = null,
+    metadata: ?struct {
+        useLiteralContent: ?bool = null,
+        bytecodeHash: ?enum { ipfs, bzzr1, none } = null,
+        appendCBOR: ?bool = null,
+    } = null,
+    modelChecker: ?struct {
+        contracts: ?std.json.ArrayHashMap([]const String) = null,
+        engine: ?enum { all, bmc, chc, none } = null,
+        timeout: ?u64 = null,
+        targets: ?[]const String = null,
+        invariants: ?[]const String = null,
+        solvers: ?[]const String = null,
+        showUnproved: ?bool = null,
+        showUnsupported: ?bool = null,
+        showProvedSafe: ?bool = null,
+        divModWithSlacks: ?bool = null,
+        extCalls: ?String = null,
+        bmcLoopIterations: ?u64 = null,
+    } = null,
+    stopAfter: ?enum { parsing } = null,
+    eofVersion: ?u32 = null,
     evmVersion: ?String = null,
     viaIR: ?bool = null,
     remappings: []const String = &.{},
-    // Validate the shape before forwarding these optional settings to a
-    // client. Broken build records must not partially override defaults.
     outputSelection: ?std.json.ArrayHashMap(std.json.ArrayHashMap([]const String)) = null,
     libraries: ?std.json.ArrayHashMap(std.json.ArrayHashMap(String)) = null,
 };
@@ -126,10 +166,21 @@ pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project
                 error.OutOfMemory => return err,
                 else => break :hardhat,
             };
+            if (opts.libraries) |files| {
+                for (files.map.values()) |libs| for (libs.map.values()) |address| {
+                    if (address.len != 42 or !std.mem.startsWith(u8, address, "0x")) break :hardhat;
+                    var decoded: [20]u8 = undefined;
+                    _ = std.fmt.hexToBytes(&decoded, address[2..]) catch break :hardhat;
+                };
+            }
+            for (opts.remappings) |mapping| {
+                const equal = std.mem.findScalar(u8, mapping, '=') orelse break :hardhat;
+                if (equal == 0 or mapping[equal - 1] == ':') break :hardhat;
+            }
             if (info.solcVersion) |v| version = @import("Solc.zig").releaseVersion(v) catch break :hardhat;
             standard = info.input.settings;
             settings = .{
-                .optimizer = opts.optimizer,
+                .optimizer = if (opts.optimizer) |opt| .{ .enabled = opt.enabled, .runs = opt.runs } else null,
                 .evm_version = opts.evmVersion,
                 .via_ir = opts.viaIR,
                 .remappings = opts.remappings,
@@ -574,6 +625,30 @@ fn within(dir: String, file: String) bool {
         (path.isSep(dir[dir.len - 1]) or path.isSep(file[dir.len]));
 }
 
+// Workspace package managers link a package directory, sometimes under
+// @scope, to its checkout. Accept the link only through its logical
+// library path. Neither its parent directory nor links escaping the
+// resolved package become compiler-wide allow paths.
+fn linkedPackage(self: Project, a: Allocator, file: String, physical: String) !bool {
+    if (self.layout == .synthetic) return false;
+    for (self.paths.libraries) |dir| {
+        if (!within(dir, file)) continue;
+        const relative = std.mem.trimStart(u8, file[dir.len..], path.sep_str);
+        var parts = std.mem.tokenizeScalar(u8, relative, path.sep);
+        const first = parts.next() orelse continue;
+        if (first[0] == '.') continue;
+        const package = if (first[0] == '@') parts.next() orelse continue else first;
+        if (package[0] == '.' or parts.next() == null) continue;
+        const logical = if (first[0] == '@') try path.join(a, &.{ dir, first, package }) else try path.join(a, &.{ dir, package });
+        const root = Dir.cwd().realPathFileAlloc(self.io, logical, a) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir, error.AccessDenied => continue,
+            else => return err,
+        };
+        if (!std.mem.eql(u8, root, logical) and within(root, physical)) return true;
+    }
+    return false;
+}
+
 // The parse-only callback leaves imports unresolved. Follow only the
 // logical names reported by solc, within configured search/allowed roots.
 // Ignore unresolved imports here so an unrelated broken file cannot hide
@@ -589,7 +664,7 @@ fn dependencyPath(self: Project, a: Allocator, search: []const String, allowed: 
         };
         for (allowed) |dir| {
             if (std.mem.eql(u8, dir, physical) or within(dir, physical)) break;
-        } else continue;
+        } else if (!try self.linkedPackage(a, file, physical)) continue;
         if (match) |other| {
             if (!std.mem.eql(u8, other, physical)) return null;
         }
@@ -803,8 +878,45 @@ pub fn fileSettings(self: Project, scratch: Allocator, settings: Input.Settings)
     return self.settingsFor(scratch, settings, .{});
 }
 
+// Contexts are matched against the importing unit. Prefixes are
+// matched after solc resolves ./ and ../ against that same unit.
+// Preserve the original rule for imports spelled as absolute paths.
+fn relativeRemappings(self: Project, a: Allocator, settings: Input.Settings) !Input.Settings {
+    const mappings = if (settings.json) |json| (try std.json.parseFromSliceLeaky(struct { remappings: []const String = &.{} }, a, json, .{ .ignore_unknown_fields = true })).remappings else settings.remappings orelse return settings;
+    var translated: std.ArrayList(String) = .empty;
+    for (mappings) |mapping| {
+        try translated.append(a, mapping);
+        const equal = std.mem.findScalar(u8, mapping, '=') orelse continue;
+        const lhs = mapping[0..equal];
+        const colon = std.mem.findScalar(u8, lhs, ':');
+        const context = if (colon) |i| lhs[0..i] else "";
+        const prefix = if (colon) |i| lhs[i + 1 ..] else lhs;
+        const local_context = try self.sourceName(a, context);
+        const local_prefix = try self.sourceName(a, prefix);
+        const context_changed = !std.mem.eql(u8, local_context, context);
+        if (!context_changed and std.mem.eql(u8, local_prefix, prefix)) continue;
+        const qualifier = if (local_context.len == 0) "" else try std.mem.concat(a, u8, &.{ local_context, ":" });
+        if (context_changed and !std.mem.eql(u8, local_prefix, prefix)) {
+            try translated.append(a, try std.mem.concat(a, u8, &.{ qualifier, prefix, mapping[equal..] }));
+        }
+        if (local_prefix.len != 0) try translated.append(a, try std.mem.concat(a, u8, &.{ qualifier, local_prefix, mapping[equal..] }));
+    }
+    if (translated.items.len == mappings.len) return settings;
+    if (settings.json == null) {
+        var result = settings;
+        result.remappings = translated.items;
+        return result;
+    }
+    var obj = try settings.standardObject(a);
+    var array = std.json.Array.init(a);
+    for (translated.items) |item| try array.append(.{ .string = item });
+    try obj.object.put(a, "remappings", .{ .array = array });
+    return .{ .json = try std.json.Stringify.valueAlloc(a, obj, .{}) };
+}
+
 pub fn diskSettings(self: Project, scratch: Allocator, settings: Input.Settings, sources: []const Input.Source) !Input.Settings {
-    if (settings.json == null or sources.len == 0 or !path.isAbsolute(sources[0].path)) return self.fileSettings(scratch, settings);
+    if (sources.len == 0 or !path.isAbsolute(sources[0].path)) return self.fileSettings(scratch, try self.relativeRemappings(scratch, settings));
+    if (settings.json == null) return settings;
     const names = try scratch.alloc(String, sources.len);
     for (sources, names) |src, *name| name.* = src.path;
     return self.settingsFor(scratch, settings, .{ .files = names });
@@ -994,14 +1106,20 @@ fn aliasImports(a: Allocator, settings: Input.Settings, aliases: []const Alias) 
 
 const Graph = struct { output: Output, inputs: []const Input.Source, settings: Input.Settings };
 
-/// solc can prefix even an absolute name with --base-path. Supply
-/// missing absolute units explicitly, following its diagnostics in batches.
-/// Never expand the set of permitted directories to make an import work.
+// solc may prefix absolute imports with --base-path or reject a
+// workspace link outside its search roots. Supply only the requested
+// units in batches. Keep ordinary missing and ambiguous imports intact.
+fn recoverableImport(d: Output.Diagnostic) ?String {
+    const key = d.missingImport() orelse return null;
+    if (path.isAbsolute(key) or std.mem.find(u8, d.message, "File outside of allowed directories") != null) return key;
+    return null;
+}
+
 fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const Input.Source, requested: Input.Settings, kind: SourceKind) !Graph {
     var settings = requested;
     var result = try compiler.compileSources(.solidity, initial, settings);
     for (result.diagnostics) |d| {
-        if (path.isAbsolute(d.missingImport() orelse continue)) break;
+        if (recoverableImport(d) != null) break;
     } else {
         const graph = result.raw.object.get("sources");
         if (!compiler.options.capture_input or result.hasCompilerErrors() or graph == null or graph.?.object.count() <= initial.len)
@@ -1030,11 +1148,11 @@ fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const
         {
             errdefer result.deinit();
             for (result.diagnostics) |d| {
-                const key = d.missingImport() orelse continue;
-                if (!path.isAbsolute(key) or seen.contains(key)) continue;
+                const key = recoverableImport(d) orelse continue;
+                if (seen.contains(key)) continue;
                 const owned = try a.dupe(u8, key);
                 try seen.put(a, owned, {});
-                if (kind == .files) {
+                if (kind == .files and path.isAbsolute(owned)) {
                     const unit = try self.sourceName(a, owned);
                     if (!path.isAbsolute(unit) and seen.contains(unit)) {
                         try aliases.append(a, .{ .absolute = owned, .unit = unit });
@@ -1105,7 +1223,7 @@ fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings,
     defer root.close(compiler.io);
     const names = try scratch.allocator().alloc(String, files.len);
     for (names, files) |*name, file| name.* = try self.sourceName(scratch.allocator(), file);
-    const defaults = try self.buildSettings(scratch.allocator(), overrides);
+    const defaults = try self.relativeRemappings(scratch.allocator(), try self.buildSettings(scratch.allocator(), overrides));
     const selection = if (target) |name| try self.selectFiles(scratch.allocator(), compiler, root, names, name, defaults) else Selection{ .files = names };
     const settings = try self.settingsFor(scratch.allocator(), defaults, selection);
     if (selection.dependency) |dep| {

@@ -236,7 +236,11 @@ adapter reads the default profile's paths, version, optimizer, EVM version,
 via-IR flag and remappings. Omitted paths use Foundry's directory detection
 for `src` or `contracts`, `out` or `artifacts`, and installed library roots.
 Explicit TOML paths take precedence. Source links are followed within the
-project and configured roots. It merges explicit mappings from TOML and remappings.txt
+project and configured roots. For Foundry and Hardhat, a package symlink
+in a library root (including `node_modules/@scope/pkg`) can point to a
+workspace checkout. Imports through that package must resolve inside the
+package or an explicitly permitted root. This does not add the workspace
+to solc's allowed paths. The Foundry adapter merges explicit mappings from TOML and remappings.txt
 before adding conventional library mappings for lib/*/src. A TOML solc
 path is ignored. Select a trusted executable explicitly. The Hardhat adapter reads compiler settings
 from the newest external build-info JSON with deterministic filename tie breaking.
@@ -281,14 +285,16 @@ inline Solidity on the Foundry and Hardhat Node compilers. Search paths
 are deduplicated after canonicalization. If explicitly supplied disk files
 span projects, the Node binding keeps all their canonical names absolute.
 An absolute import of a supplied project unit resolves to that unit, including
-when a remapping produced the absolute name. This requires trusted
+when a remapping produced the absolute name. Disk builds also match
+absolute contexts and import prefixes against project-relative units.
+The original rule remains available for absolute imports. This requires trusted
 project configuration. Such results bypass the memory cache.
 
 For Vyper, the Node compiler supplies project library directories as search
 roots for `.vy` modules and `.vyi` interfaces. `libraryPaths` replaces those
 roots for that request. An empty list clears them. Explicit `searchPaths` in
 `vyperSettings` and `includePaths` still apply. In-memory Vyper inputs keep
-the virtual root when project library directories are added. Nested Solidity
+the virtual root when search, include or library directories are added. Nested Solidity
 output selections drop unsupported source maps and link and immutable
 references. Native Vyper output lists pass through unchanged.
 

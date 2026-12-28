@@ -382,6 +382,16 @@ fn invokeRequest(env: Env, info: Info) !?Value {
             _ = napi_throw_error(env, "FileNotFound", message.ptr);
             return null;
         }
+        // File and source maps infer their language independently from
+        // the constructor. A Vyper session can still need solc at dispatch.
+        if (err == error.FileNotFound and s.init_options.svm != null and s.init_options.version != null) {
+            const version = s.init_options.version.?;
+            if (!try tevm.Solc.isInstalled(a, s.compiler.io, s.init_options.svm.?, version)) {
+                const message = try std.fmt.allocPrintSentinel(a, "Solc {s} is not installed. Call installSolcVersion first.", .{version}, 0);
+                _ = napi_throw_error(env, "FileNotFound", message.ptr);
+                return null;
+            }
+        }
         const detail = std.mem.trim(u8, failure.written(), " \t\r\n");
         if (err != error.CompilerProcessFailed or detail.len == 0) return err;
         const message = try std.fmt.allocPrintSentinel(a, "Compiler process failed: {s}", .{detail[0..@min(4096, detail.len)]}, 0);

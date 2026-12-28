@@ -139,14 +139,14 @@ pub const Contract = struct {
         const code = field(evm, key) orelse return null;
         const object = field(code, "object") orelse return null;
         if (object != .string) return error.InvalidBytecode;
-        // A link placeholder isn't bytecode. Preserve its text and references
-        // on raw without manufacturing bytes for the unresolved library.
-        if (field(code, "linkReferences")) |links| {
-            if (links == .object and links.object.count() != 0) return null;
-        }
+        // A linker can retain the offset table after replacing every
+        // placeholder. The object itself determines whether bytes exist.
         // Both the legacy named placeholder and modern hash form occupy
         // one address (40 characters), with two underscores on each end.
         if (std.mem.find(u8, object.string, "__")) |i| {
+            if (field(code, "linkReferences")) |links| {
+                if (links == .object and links.object.count() != 0) return null;
+            }
             const tail = object.string[i..];
             if (tail.len >= 40 and std.mem.eql(u8, tail[38..40], "__")) return null;
         }
@@ -282,12 +282,30 @@ test "reject deeply nested backend data before serialization" {
     try std.testing.expectError(error.OutputTooDeep, parse(std.testing.allocator, "{\"sources\":{},\"extra\":" ++ @as([220]u8, @splat('[')) ++ "0" ++ @as([220]u8, @splat(']')) ++ "}"));
 }
 
+// Generate a well-formed linked object even when mutation of the raw
+// response below would fail at the first byte of the JSON parser.
+fn checkLinkedObject(bytes: String) !void {
+    if (bytes.len < 20) return;
+    const t = std.testing;
+    const hex = try Bytecode.fromBytes(bytes).toHex(t.allocator);
+    defer t.allocator.free(hex);
+    const refs = .{ .@"L.sol" = .{ .L = .{.{ .start = bytes.len - 20, .length = 20 }} } };
+    const code = .{ .object = hex[2..], .linkReferences = refs };
+    const response = .{ .contracts = .{ .@"A.sol" = .{ .A = .{ .evm = .{ .bytecode = code } } } } };
+    const raw = try std.json.Stringify.valueAlloc(t.allocator, response, .{});
+    defer t.allocator.free(raw);
+    var out = try parse(t.allocator, raw);
+    defer out.deinit();
+    try t.expectEqualSlices(u8, bytes, out.contract("A.sol", "A").?.creation_bytecode.?.bytes);
+}
+
 test "fuzz compiler responses and decoded contract projections" {
     try std.testing.fuzz({}, struct {
         fn run(_: void, smith: *std.testing.Smith) !void {
             const t = std.testing;
             var buf: [4096]u8 = undefined;
             const len = smith.sliceWithHash(&buf, 0x8212);
+            try checkLinkedObject(buf[0..len]);
             var out = parse(t.allocator, buf[0..len]) catch |err| switch (err) {
                 error.OutOfMemory => return err,
                 else => return,
@@ -315,4 +333,15 @@ test "named library placeholders preserve sparse artifacts without link referenc
     try t.expect(c.abi != null);
     try t.expect(c.creation_bytecode == null and c.deployed_bytecode == null);
     try t.expectError(error.InvalidCharacter, Bytecode.fromHex(t.allocator, "__L.sol:L_______________________________"));
+}
+
+test "already linked bytecode retains its bytes when relocation offsets are present" {
+    const t = std.testing;
+    var out = try parse(t.allocator,
+        \\{"contracts":{"A.sol":{"A":{"evm":{"bytecode":{"object":"73111111111111111111111111111111111111111100","linkReferences":{"L.sol":{"L":[{"start":1,"length":20}]}}}}}}}}
+    );
+    defer out.deinit();
+    const code = out.contract("A.sol", "A").?.creation_bytecode.?.bytes;
+    try t.expectEqual(22, code.len);
+    for (code[1..21]) |byte| try t.expectEqual(0x11, byte);
 }
