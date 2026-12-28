@@ -362,3 +362,68 @@ theorem independent_of_callback (supplied disk replacement : Key → Option Body
   simp [resolve, saved]
 
 end BuildRecord
+
+namespace RootRemapping
+
+/- Fix one importer under the project root. Consider the global and root
+   contexts which both match that importer. Prefixes are already relative,
+   and position is the original order for last-rule tie breaking. -/
+structure Rule where
+  context : Nat
+  name : List UInt8
+  position : Nat
+
+def covers (p s : List UInt8) := ∃ t, s = p ++ t
+
+def preferred (a b : Rule) :=
+  a.name.length > b.name.length ∨
+  (a.name.length = b.name.length ∧ a.position > b.position)
+
+def outranks (a b : Rule) :=
+  a.context > b.context ∨ (a.context = b.context ∧ preferred a b)
+
+def survives (rules : List Rule) (a : Rule) :=
+  ∀ b ∈ rules, b.context > a.context → ¬ covers b.name a.name
+
+theorem nested (a b s : List UInt8) (ab : covers a b) (bs : covers b s) :
+    covers a s := by
+  obtain ⟨x, rfl⟩ := ab
+  obtain ⟨y, rfl⟩ := bs
+  exact ⟨x ++ y, List.append_assoc _ _ _⟩
+
+theorem winner_survives (rules : List Rule) (a : Rule) (s : List UInt8)
+    (hit : covers a.name s)
+    (winner : ∀ b ∈ rules, covers b.name s → ¬ outranks b a) :
+    survives rules a := by
+  intro b mem longer matched
+  exact winner b mem (nested _ _ _ matched hit) (Or.inl longer)
+
+-- Two prefixes of one import are comparable. A surviving candidate
+-- cannot have the longer matched if it has a shorter context.
+theorem priority_preserved (rules : List Rule) (a b : Rule) (s : List UInt8)
+    (ma : a ∈ rules) (mb : b ∈ rules)
+    (sa : survives rules a) (sb : survives rules b)
+    (ha : covers a.name s) (hb : covers b.name s) :
+    outranks a b ↔ preferred a b := by
+  have shorter : ∀ p q : List UInt8, covers p s → covers q s →
+      p.length ≤ q.length → covers p q := by
+    intro p q hp hq le
+    obtain ⟨x, hx⟩ := hp
+    obtain ⟨y, hy⟩ := hq
+    have e : p = q.take p.length := by
+      calc
+        p = (p ++ x).take p.length := by simp
+        _ = (q ++ y).take p.length := by rw [← hx, hy]
+        _ = q.take p.length := List.take_append_of_le_length le
+    exact ⟨q.drop p.length, (List.take_append_drop p.length q).symm.trans
+      (congrArg (· ++ q.drop p.length) e.symm)⟩
+  unfold outranks preferred
+  have first : a.context > b.context → a.name.length > b.name.length := by
+    intro h
+    exact Nat.lt_of_not_ge fun le => sb a ma h (shorter _ _ ha hb le)
+  have second : b.context > a.context → b.name.length > a.name.length := by
+    intro h
+    exact Nat.lt_of_not_ge fun le => sa b mb h (shorter _ _ hb ha le)
+  omega
+
+end RootRemapping

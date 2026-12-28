@@ -166,6 +166,9 @@ pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project
                 error.OutOfMemory => return err,
                 else => break :hardhat,
             };
+            if (opts.evmVersion) |fork| {
+                if (!@import("Compatibility.zig").knownFork(fork)) break :hardhat;
+            }
             if (opts.libraries) |files| {
                 for (files.map.values()) |libs| for (libs.map.values()) |address| {
                     if (address.len != 42 or !std.mem.startsWith(u8, address, "0x")) break :hardhat;
@@ -247,7 +250,8 @@ fn readProfile(a: Allocator, io: Io, dir: Dir) !Profile {
     return result.value.profile.default;
 }
 
-fn appendMapping(a: Allocator, mappings: *std.ArrayList(String), value: String) !void {
+fn appendMapping(a: Allocator, mappings: *std.ArrayList(String), raw: String) !void {
+    const value = try @import("Compatibility.zig").remapping(a, raw);
     const sep = std.mem.findScalar(u8, value, '=') orelse return error.InvalidRemapping;
     if (sep == 0 or sep + 1 == value.len) return error.InvalidRemapping;
     for (mappings.items) |prior| {
@@ -631,7 +635,13 @@ fn within(dir: String, file: String) bool {
 // resolved package become compiler-wide allow paths.
 fn linkedPackage(self: Project, a: Allocator, file: String, physical: String) !bool {
     if (self.layout == .synthetic) return false;
-    for (self.paths.libraries) |dir| {
+    for (self.paths.libraries) |library| {
+        // Include search uses the physical library directory, whereas
+        // Foundry remappings can retain the logical symlink spelling.
+        const dir = if (within(library, file)) library else Dir.cwd().realPathFileAlloc(self.io, library, a) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir, error.AccessDenied => continue,
+            else => return err,
+        };
         if (!within(dir, file)) continue;
         const relative = std.mem.trimStart(u8, file[dir.len..], path.sep_str);
         var parts = std.mem.tokenizeScalar(u8, relative, path.sep);
@@ -882,26 +892,70 @@ pub fn fileSettings(self: Project, scratch: Allocator, settings: Input.Settings)
 // matched after solc resolves ./ and ../ against that same unit.
 // Preserve the original rule for imports spelled as absolute paths.
 fn relativeRemappings(self: Project, a: Allocator, settings: Input.Settings) !Input.Settings {
-    const mappings = if (settings.json) |json| (try std.json.parseFromSliceLeaky(struct { remappings: []const String = &.{} }, a, json, .{ .ignore_unknown_fields = true })).remappings else settings.remappings orelse return settings;
+    const requested = if (settings.json) |json| (try std.json.parseFromSliceLeaky(struct { remappings: []const String = &.{} }, a, json, .{ .ignore_unknown_fields = true })).remappings else settings.remappings orelse return settings;
+    if (requested.len == 0) return settings;
+    const mappings = try a.alloc(String, requested.len);
+    var changed = false;
+    for (requested, mappings) |raw, *rule| {
+        rule.* = try @import("Compatibility.zig").remapping(a, raw);
+        if (!std.mem.eql(u8, rule.*, raw)) changed = true;
+    }
+    // solc compares context length before prefix length. A project-root
+    // context becomes empty on relative names, so remove the global rules
+    // shadowed by that context before comparing the remaining prefixes.
+    const RootRule = struct { length: usize, prefix: String };
+    var scoped: std.ArrayList(RootRule) = .empty;
+    for (mappings) |mapping| {
+        const equal = std.mem.findScalar(u8, mapping, '=') orelse continue;
+        const colon = std.mem.findScalar(u8, mapping[0..equal], ':') orelse continue;
+        const context = mapping[0..colon];
+        if (context.len == 0 or !std.mem.eql(u8, std.mem.trimEnd(u8, context, path.sep_str), self.paths.root)) continue;
+        const prefix = try self.sourceName(a, mapping[colon + 1 .. equal]);
+        if (prefix.len != 0) try scoped.append(a, .{ .length = context.len, .prefix = prefix });
+    }
     var translated: std.ArrayList(String) = .empty;
     for (mappings) |mapping| {
-        try translated.append(a, mapping);
-        const equal = std.mem.findScalar(u8, mapping, '=') orelse continue;
+        const equal = std.mem.findScalar(u8, mapping, '=') orelse {
+            try translated.append(a, mapping);
+            continue;
+        };
         const lhs = mapping[0..equal];
         const colon = std.mem.findScalar(u8, lhs, ':');
         const context = if (colon) |i| lhs[0..i] else "";
         const prefix = if (colon) |i| lhs[i + 1 ..] else lhs;
-        const local_context = try self.sourceName(a, context);
+        const local_context = if (std.mem.eql(u8, context, self.paths.root)) "" else try self.sourceName(a, context);
         const local_prefix = try self.sourceName(a, prefix);
+        // Normalize the destination without changing rule priority. Inferring
+        // an exact prefix from a matching destination would defeat an
+        // unrelated longer rule with a different destination.
+        if (local_context.len == 0) {
+            var shadowed = false;
+            for (scoped.items) |rule| {
+                if (rule.length > context.len and std.mem.startsWith(u8, local_prefix, rule.prefix)) {
+                    shadowed = true;
+                    break;
+                }
+            }
+            if (shadowed) {
+                changed = true;
+                continue;
+            }
+        }
+        const target = mapping[equal + 1 ..];
+        const local_target = try self.sourceName(a, target);
+        const target_changed = !std.mem.eql(u8, local_target, target);
+        const rhs = if (target_changed) try std.mem.concat(a, u8, &.{ "=", local_target }) else mapping[equal..];
+        try translated.append(a, if (target_changed) try std.mem.concat(a, u8, &.{ lhs, rhs }) else mapping);
+        changed = changed or target_changed;
         const context_changed = !std.mem.eql(u8, local_context, context);
         if (!context_changed and std.mem.eql(u8, local_prefix, prefix)) continue;
         const qualifier = if (local_context.len == 0) "" else try std.mem.concat(a, u8, &.{ local_context, ":" });
         if (context_changed and !std.mem.eql(u8, local_prefix, prefix)) {
-            try translated.append(a, try std.mem.concat(a, u8, &.{ qualifier, prefix, mapping[equal..] }));
+            try translated.append(a, try std.mem.concat(a, u8, &.{ qualifier, prefix, rhs }));
         }
-        if (local_prefix.len != 0) try translated.append(a, try std.mem.concat(a, u8, &.{ qualifier, local_prefix, mapping[equal..] }));
+        if (local_prefix.len != 0) try translated.append(a, try std.mem.concat(a, u8, &.{ qualifier, local_prefix, rhs }));
     }
-    if (translated.items.len == mappings.len) return settings;
+    if (!changed and translated.items.len == mappings.len) return settings;
     if (settings.json == null) {
         var result = settings;
         result.remappings = translated.items;
@@ -1079,27 +1133,15 @@ const Alias = struct { absolute: String, unit: String };
 
 // An explicitly supplied file has exactly one Solidity identity. If
 // solc also asks for its absolute name, map that import back to the
-// supplied unit. A remapping applies only once, so match the original
-// spelling of any configured prefix that produced this absolute name.
+// supplied unit. Configured rule destinations are already normalized.
 fn aliasImports(a: Allocator, settings: Input.Settings, aliases: []const Alias) !Input.Settings {
     var values = try settings.standardObject(a);
     const mappings = try values.object.getOrPut(a, "remappings");
     if (!mappings.found_existing) mappings.value_ptr.* = .{ .array = std.json.Array.init(a) };
     if (mappings.value_ptr.* != .array) return error.InvalidRemapping;
     const list = &mappings.value_ptr.array;
-    const original = try a.dupe(std.json.Value, list.items);
     for (aliases) |alias| {
-        const absolute = alias.absolute;
-        const unit = alias.unit;
-        for (original) |value| {
-            if (value != .string) continue;
-            const sep = std.mem.findScalar(u8, value.string, '=') orelse continue;
-            const target = value.string[sep + 1 ..];
-            if (!path.isAbsolute(target) or !std.mem.startsWith(u8, absolute, target)) continue;
-            const entry = try std.fmt.allocPrint(a, "{s}{s}={s}", .{ value.string[0..sep], absolute[target.len..], unit });
-            try list.append(.{ .string = entry });
-        }
-        try list.append(.{ .string = try std.fmt.allocPrint(a, "{s}={s}", .{ absolute, unit }) });
+        try list.append(.{ .string = try std.fmt.allocPrint(a, "{s}={s}", .{ alias.absolute, alias.unit }) });
     }
     return .{ .json = try std.json.Stringify.valueAlloc(a, values, .{}) };
 }

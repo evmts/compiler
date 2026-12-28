@@ -681,7 +681,11 @@ function snapshot(name, value, sourcePath, sourceId, project) {
 			: undefined,
 		methodIdentifiers: project || Object.keys(evm.methodIdentifiers ?? {}).length ? evm.methodIdentifiers : undefined,
 		functionDebugData: creation?.functionDebugData,
-		gasEstimates: evm.gasEstimates,
+		gasEstimates: evm.gasEstimates && {
+			creation: evm.gasEstimates.creation,
+			internal: evm.gasEstimates.internal ?? {},
+			external: evm.gasEstimates.external ?? {},
+		},
 		assembly: evm.assembly,
 		legacyAssembly: evm.legacyAssembly,
 		opcodes: creation?.opcodes,
@@ -699,26 +703,43 @@ function snapshot(name, value, sourcePath, sourceId, project) {
 
 function checkContractOutput(value) {
 	const record = (v) => v != null && typeof v === 'object' && !Array.isArray(v)
+	const isString = (v) => typeof v === 'string'
+	const parameters = (params) =>
+		Array.isArray(params) &&
+		Array.from(params).every(
+			(param) =>
+				record(param) &&
+				isString(param.type) &&
+				param.type.length > 0 &&
+				(param.name == null || isString(param.name)) &&
+				(param.internalType == null || isString(param.internalType)) &&
+				(param.indexed == null || typeof param.indexed === 'boolean') &&
+				(param.components == null || parameters(param.components)),
+		)
 	if (!record(value)) throw new TypeError('Expected a contract object.')
 	if (
 		value.abi != null &&
 		(!Array.isArray(value.abi) ||
-			!value.abi.every(
+			!Array.from(value.abi).every(
 				(item) =>
 					record(item) &&
 					abiKinds.includes(item.type) &&
 					(!['function', 'error', 'event'].includes(item.type) || typeof item.name === 'string') &&
-					(item.inputs == null || Array.isArray(item.inputs)) &&
-					(item.outputs == null || Array.isArray(item.outputs)),
+					(item.inputs == null || parameters(item.inputs)) &&
+					(item.outputs == null || parameters(item.outputs)) &&
+					(item.type !== 'event' || typeof item.anonymous === 'boolean') &&
+					(item.stateMutability == null || ['pure', 'view', 'payable', 'nonpayable'].includes(item.stateMutability)),
 			))
 	)
 		throw new TypeError('Expected an array of ABI entries.')
 	for (const field of ['evm', 'userdoc', 'devdoc', 'storageLayout', 'ewasm']) {
 		if (value[field] != null && !record(value[field])) throw new TypeError(`Expected ${field} to be an object.`)
 	}
-	const isString = (v) => typeof v === 'string'
 	const isMap = (v, check) => record(v) && Object.values(v).every(check)
-	const isOffset = (v) => Number.isSafeInteger(v) && v >= 0
+	const isOffset = (v) => Number.isInteger(v) && v >= 0 && v <= 0xffffffff
+	const debugEntry = (entry) =>
+		record(entry) &&
+		['entryPoint', 'id', 'parameterSlots', 'returnSlots'].every((key) => entry[key] == null || isOffset(entry[key]))
 	const slots = (v) =>
 		Array.isArray(v) && v.every((item) => record(item) && isOffset(item.start) && isOffset(item.length))
 	const evm = value.evm ?? {}
@@ -726,19 +747,47 @@ function checkContractOutput(value) {
 	if (methodIdentifiers != null && !isMap(methodIdentifiers, isString))
 		throw new TypeError('Invalid method identifiers.')
 	if (gasEstimates != null) {
-		if (!record(gasEstimates)) throw new TypeError('Invalid gas estimates.')
+		if (
+			!record(gasEstimates) ||
+			!['codeDepositCost', 'executionCost', 'totalCost'].every((key) => isString(gasEstimates.creation?.[key]))
+		)
+			throw new TypeError('Invalid gas estimates.')
 		for (const name of ['creation', 'internal', 'external']) {
-			if (gasEstimates[name] != null && !isMap(gasEstimates[name], isString))
+			if (gasEstimates[name] !== undefined && !isMap(gasEstimates[name], isString))
 				throw new TypeError('Invalid gas estimates.')
 		}
 	}
 	const layout = value.storageLayout
-	if ((layout?.storage != null && !Array.isArray(layout.storage)) || (layout?.types != null && !record(layout.types)))
+	const storageEntry = (entry) =>
+		record(entry) &&
+		isOffset(entry.astId) &&
+		isString(entry.contract) &&
+		isString(entry.label) &&
+		isOffset(entry.offset) &&
+		isString(entry.slot) &&
+		isString(entry.type)
+	const storageList = (items) => Array.isArray(items) && Array.from(items).every(storageEntry)
+	const storageType = (t) =>
+		record(t) &&
+		isString(t.encoding) &&
+		isString(t.label) &&
+		isString(t.numberOfBytes) &&
+		(t.members == null || storageList(t.members))
+	if (
+		(layout?.storage !== undefined && !storageList(layout.storage)) ||
+		(layout?.types != null && !isMap(layout.types, storageType))
+	)
 		throw new TypeError('Invalid storage layout.')
+	if (value.ewasm != null && (!isString(value.ewasm.wasm) || (value.ewasm.wast != null && !isString(value.ewasm.wast))))
+		throw new TypeError('Invalid WebAssembly output.')
+	for (const ir of [value.ir, value.irOptimized])
+		if (ir != null && !isString(ir)) throw new TypeError('Invalid IR output.')
 	if (evm.assembly != null && !isString(evm.assembly)) throw new TypeError('Invalid assembly.')
 	if (deployedBytecode?.immutableReferences != null && !isMap(deployedBytecode.immutableReferences, slots))
 		throw new TypeError('Invalid immutable references.')
 	for (const code of [bytecode, deployedBytecode, deployedBytecode?.bytecode]) {
+		if (code?.functionDebugData != null && !isMap(code.functionDebugData, debugEntry))
+			throw new TypeError('Invalid function debug data.')
 		if (code?.linkReferences != null && !isMap(code.linkReferences, (libs) => isMap(libs, slots)))
 			throw new TypeError('Invalid link references.')
 		if ((code?.sourceMap != null && !isString(code.sourceMap)) || (code?.opcodes != null && !isString(code.opcodes)))

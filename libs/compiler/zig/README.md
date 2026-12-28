@@ -141,7 +141,10 @@ bash scripts/verify.sh
 The last command needs Z3, Python 3 and Lean 4.35.0 via elan. Lean models
 cache validity for fixed deterministic backends, exact key equality and
 admission bounds. It also proves exact file comparison for arbitrary read
-boundaries. Z3 checks selected artifact restoration after a cache hit,
+boundaries. For importers under the project root, the remapping model
+shows that removing shadowed global rules preserves the winning match.
+It assumes project-relative prefixes and the original order for tie breaking.
+Z3 checks selected artifact restoration after a cache hit,
 preservation of unrelated files, 64-bit capacity arithmetic and ASCII nibble
 conversion. These models cover selected properties. File digests detect
 changes that require review. Neither establishes equivalence of the entire
@@ -287,7 +290,10 @@ span projects, the Node binding keeps all their canonical names absolute.
 An absolute import of a supplied project unit resolves to that unit, including
 when a remapping produced the absolute name. Disk builds also match
 absolute contexts and import prefixes against project-relative units.
-The original rule remains available for absolute imports. This requires trusted
+Following Foundry 0.19.5, directory remappings gain trailing slashes,
+while `.sol` filenames match exactly. A context takes precedence over a
+global prefix, including when the context is the project root. Prefix
+length decides between rules with the same context. This requires trusted
 project configuration. Such results bypass the memory cache.
 
 For Vyper, the Node compiler supplies project library directories as search

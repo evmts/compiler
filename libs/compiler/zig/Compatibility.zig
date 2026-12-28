@@ -23,6 +23,16 @@ const forks = [_]Fork{
     .{ .name = "osaka", .minor = 8, .patch = 29 },
 };
 
+// Only an inferred profile must use a fork known to our adapter.
+// Explicit requests still reach the installed compiler unchanged.
+pub fn knownFork(name: String) bool {
+    for ([_]String{ "homestead", "tangerineWhistle", "spuriousDragon" }) |legacy| {
+        if (std.mem.eql(u8, name, legacy)) return true;
+    }
+    for (forks) |fork| if (std.mem.eql(u8, name, fork.name)) return true;
+    return false;
+}
+
 fn older(v: Version, minor: usize, patch: usize) bool {
     return v.order(.{ .major = 0, .minor = minor, .patch = patch }) == .lt;
 }
@@ -112,6 +122,29 @@ fn vyperSelection(selection: *Value) !void {
     }
 }
 
+fn needsSlash(value: String) bool {
+    return !std.mem.endsWith(u8, value, "/") and !std.mem.endsWith(u8, value, ".sol");
+}
+
+// foundry-compilers-artifacts-solc 0.19.5 Remapping::fmt treats both
+// sides as directory prefixes unless they are explicit Solidity files.
+// Context strings are prefixes of the importing unit and keep their spelling.
+pub fn remapping(a: Allocator, rule: String) !String {
+    const equal = std.mem.findScalar(u8, rule, '=') orelse return rule;
+    const lhs = rule[0..equal];
+    const target = rule[equal + 1 ..];
+    // Translating an absolute project-root destination produces an
+    // empty destination, which strips the prefix in standard JSON.
+    if (target.len == 0 or lhs.len == 0) return rule;
+    const name = if (std.mem.findScalar(u8, lhs, ':')) |colon| lhs[colon + 1 ..] else lhs;
+    if (name.len == 0) return rule;
+    const prefix = if (lhs[0] == ':') lhs[1..] else lhs;
+    const add_left = needsSlash(name);
+    const add_right = needsSlash(target);
+    if (!add_left and !add_right and prefix.len == lhs.len) return rule;
+    return std.mem.concat(a, u8, &.{ prefix, if (add_left) "/=" else "=", target, if (add_right) "/" else "" });
+}
+
 pub fn encode(a: Allocator, language: Input.Language, sources: []const Input.Source, settings: Input.Settings, version: ?Version) ![]u8 {
     const normalize = if (version) |v| older(v, 8, 29) else false;
     if (language == .vyper) {
@@ -130,10 +163,20 @@ pub fn encode(a: Allocator, language: Input.Language, sources: []const Input.Sou
         }
         return Input.encode(a, language, sources, settings);
     }
-    if (language != .yul and !normalize) return Input.encode(a, language, sources, settings);
+    const has_mappings = if (settings.json) |raw| std.mem.find(u8, raw, "\"remappings\"") != null else settings.remappings != null and settings.remappings.?.len != 0;
+    if (language != .yul and !normalize and !has_mappings) return Input.encode(a, language, sources, settings);
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const scratch = arena.allocator();
     var adjusted = settings;
     if (settings.json == null) {
-        if (language == .yul) adjusted.remappings = null;
+        if (language == .yul) {
+            adjusted.remappings = null;
+        } else if (settings.remappings) |rules| {
+            const formatted = try scratch.alloc(String, rules.len);
+            for (rules, formatted) |rule, *out| out.* = try remapping(scratch, rule);
+            adjusted.remappings = formatted;
+        }
         if (version) |v| {
             if (settings.evm_version) |evm| adjusted.evm_version = supportedFork(v, evm);
             if (older(v, 6, 0)) adjusted.metadata_hash = null;
@@ -142,11 +185,14 @@ pub fn encode(a: Allocator, language: Input.Language, sources: []const Input.Sou
         }
         return Input.encode(a, language, sources, adjusted);
     }
-    var arena = std.heap.ArenaAllocator.init(a);
-    defer arena.deinit();
-    const scratch = arena.allocator();
     var obj = try settings.standardObject(scratch);
-    if (language == .yul) drop(&obj, "remappings");
+    if (language == .yul) {
+        drop(&obj, "remappings");
+    } else if (field(&obj, "remappings")) |rules| {
+        if (rules.* == .array) for (rules.array.items) |*rule| {
+            if (rule.* == .string) rule.string = try remapping(scratch, rule.string);
+        };
+    }
     if (version) |v| adjustJson(&obj, v);
     const raw = try std.json.Stringify.valueAlloc(scratch, obj, .{});
     return Input.encode(a, language, sources, .{ .json = raw });
@@ -222,4 +268,15 @@ test "Vyper strips unsupported Foundry selectors and preserves native output lis
         try t.expectEqualStrings("abi", group.array.items[0].string);
     }
     try t.expectEqualStrings("evm.bytecode.sourceMap", files.get("B.vy").?.array.items[0].string);
+}
+
+test "directory remappings keep context, file targets and project-root stripping" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    for ([_]String{ "pkg=vendor", "src:pkg/=vendor", "X.sol=src/Y.sol", "pkg/=", ":pkg=vendor/" }, [_]String{ "pkg/=vendor/", "src:pkg/=vendor/", "X.sol=src/Y.sol", "pkg/=", "pkg/=vendor/" }) |raw, expected| {
+        const normalized = try remapping(arena.allocator(), raw);
+        try t.expectEqualStrings(expected, normalized);
+        try t.expectEqualStrings(expected, try remapping(arena.allocator(), normalized));
+    }
 }

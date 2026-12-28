@@ -1891,6 +1891,7 @@ test('absolute contexts and prefixes match project-relative disk inputs', {
 	const compiler = Compiler.fromHardhatRoot(root)
 	for (const [src, map] of [
 		['pkg/B.sol', dir + ':pkg/=' + dir],
+		['pkg/B.sol', root + ':pkg/=' + dir],
 		['./Old.sol', dir + 'Old.sol=' + lib],
 		['pkg/B.sol', dir + ':pkg/=contracts/'],
 		['./Old.sol', dir + ':' + dir + 'Old.sol=contracts/B.sol'],
@@ -1916,6 +1917,8 @@ test('nested malformed Hardhat settings cannot pin a different compiler', (t) =>
 	mkdirSync(join(root, 'contracts'))
 	writeFileSync(join(root, 'contracts/A.sol'), 'pragma solidity 0.8.30; contract A{}')
 	for (const settings of [
+		{ evmVersion: '' },
+		{ evmVersion: 'bogus' },
 		{ optimizer: { enabled: true, details: 'bad' } },
 		{ optimizer: { details: { yulDetails: { optimizerSteps: 42 } } } },
 		{ debug: { debugInfo: 42 } },
@@ -1992,10 +1995,13 @@ test('workspace package links admit the imported package without its siblings', 
 	skip: process.platform === 'win32',
 }, (t) => {
 	const { symlinkSync } = require('node:fs')
-	for (const [name, foundry] of [
+	for (const [name, foundry, linkedRoot] of [
 		['pkg', false],
 		['@scope/pkg', false],
 		['pkg', true],
+		['pkg', false, true],
+		['@scope/pkg', false, true],
+		['pkg', true, true],
 	]) {
 		const parent = workspace(t),
 			root = join(parent, 'app'),
@@ -2003,6 +2009,11 @@ test('workspace package links admit the imported package without its siblings', 
 		const libs = join(root, foundry ? 'lib' : 'node_modules'),
 			src = join(root, foundry ? 'src' : 'contracts')
 		mkdirSync(src, { recursive: true })
+		if (linkedRoot) {
+			const rootTarget = join(parent, 'shared', 'libraries')
+			mkdirSync(rootTarget, { recursive: true })
+			symlinkSync(rootTarget, libs, 'dir')
+		}
 		mkdirSync(join(libs, name.startsWith('@') ? '@scope' : ''), { recursive: true })
 		const dir = foundry ? join(pkg, 'src') : pkg
 		mkdirSync(dir, { recursive: true })
@@ -2032,4 +2043,128 @@ test('workspace package links admit the imported package without its siblings', 
 			assert.throws(() => c.compileContract('Other'), /No contract found/)
 		}
 	}
+})
+
+test('absolute aliases preserve longer remappings and contextual overrides', {
+	skip: process.platform === 'win32',
+}, (t) => {
+	const root = workspace(t),
+		dir = join(root, 'contracts'),
+		file = join(dir, 'A.sol'),
+		base = join(dir, 'sub/B.sol'),
+		override = join(dir, 'special/B.sol')
+	for (const sub of ['sub', 'special']) mkdirSync(join(dir, sub), { recursive: true })
+	writeFileSync(base, 'contract B{function base() public pure returns(uint){return 1;}}')
+	writeFileSync(override, 'contract B{function special() public pure returns(uint){return 2;}}')
+	writeFileSync(
+		file,
+		'import {B as First} from "' + base + '";import {B as Second} from "pkg/sub/B.sol";contract A is First, Second {}',
+	)
+	const c = Compiler.fromHardhatRoot(root)
+	for (const rule of [
+		'pkg/sub/=contracts/special/',
+		'contracts/:pkg/sub/=contracts/special/',
+		dir + '/:pkg/sub/=' + dir + '/special/',
+	]) {
+		const opts = { remappings: ['pkg/=' + dir + '/', rule] }
+		for (const out of [
+			c.compileFiles([file, base, override], opts),
+			c.compileProject(opts),
+			c.compileContract('A', opts),
+		]) {
+			assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+			assert.deepEqual(out.artifacts[file].contracts.A.abi.map((x) => x.name).sort(), ['base', 'special'])
+		}
+	}
+})
+
+test('project-root remapping contexts take priority over longer global prefixes', {
+	skip: process.platform === 'win32',
+}, (t) => {
+	const root = workspace(t),
+		dir = join(root, 'contracts'),
+		entry = join(dir, 'A.sol'),
+		lib = join(dir, 'local/sub/B.sol')
+	mkdirSync(join(dir, 'local/sub'), { recursive: true })
+	writeFileSync(lib, 'contract B {}')
+	writeFileSync(entry, 'import "pkg/sub/B.sol";contract A is B{}')
+	const c = Compiler.fromHardhatRoot(root)
+	for (const context of [root, root + '/']) {
+		const rule = context + ':pkg/=contracts/local/',
+			fallback = 'pkg/sub/=contracts/missing/'
+		for (const remappings of [
+			[rule, fallback],
+			[fallback, rule],
+		]) {
+			const opts = { solcSettings: { remappings } }
+			assert.ok(c.compileFiles([entry, lib], opts).artifacts[entry].contracts.A)
+			assert.ok(c.compileProject(opts).artifacts[entry].contracts.A)
+		}
+	}
+})
+
+test('contract gas snapshots retain empty categories and reject malformed compiler fields', () => {
+	const { Contract } = require('..'),
+		creation = { codeDepositCost: '1', executionCost: '2', totalCost: '3' }
+	const evm = { gasEstimates: { creation, external: { 'f()': '10' } } }
+	const contract = Contract.fromSolcContractOutput('A', { abi: [], evm })
+	assert.deepEqual(contract.gasEstimates.internal, {})
+	assert.deepEqual(contract.toJson().gasEstimates, { ...evm.gasEstimates, internal: {} })
+	assert.equal(evm.gasEstimates.internal, undefined)
+	const opts = {
+		solcSettings: { outputSelection: { '*': { '*': ['evm.gasEstimates', 'evm.bytecode.functionDebugData'] } } },
+	}
+	const live = new Compiler({ cacheEnabled: false }).compileSource('contract A{function f() external{}}', opts).artifact
+		.contracts.A
+	assert.deepEqual(live.gasEstimates.internal, {})
+	assert.ok(live.gasEstimates.external['f()'])
+	for (const raw of [
+		{ storageLayout: { storage: [{}] } },
+		{ ir: 3 },
+		{ ewasm: {} },
+		{ abi: [{ type: 'event', name: 'Foo', inputs: [] }] },
+	])
+		assert.throws(() => Contract.fromSolcContractOutput('A', raw), /Failed to parse contract JSON/)
+	for (const field of [
+		{ gasEstimates: { creation, internal: null } },
+		{ gasEstimates: { creation: { totalCost: '3' } } },
+		...[[], { f: { entryPoint: 'bad' } }, 'bad'].map((functionDebugData) => ({
+			bytecode: { object: '00', functionDebugData },
+		})),
+	])
+		assert.throws(() => Contract.fromSolcContractOutput('A', { abi: [], evm: field }), /Failed to parse contract JSON/)
+	for (const param of [{ name: 'x' }, { type: 'tuple', components: [{ name: 'x' }] }])
+		assert.throws(
+			() =>
+				Contract.fromSolcContractOutput('A', {
+					abi: [{ type: 'function', name: 'f', inputs: [param], outputs: [], stateMutability: 'pure' }],
+				}),
+			/Failed to parse contract JSON/,
+		)
+})
+
+test('directory remappings use trailing slashes and file remappings keep exact names', (t) => {
+	const root = workspace(t)
+	const sources = { 'A.sol': 'import "lib/B.sol"; contract A is B {}', 'lib/B.sol': 'contract B {}' }
+	for (const remapping of ['lib/=lib', 'lib=lib', 'lib/=lib/', 'lib/B.sol=lib/B.sol']) {
+		const remappings = [remapping]
+		const c = Compiler.fromRoot(root, { cacheEnabled: false, solcSettings: { remappings } })
+		for (const opts of [{}, { solcSettings: { metadata: { bytecodeHash: 'none' } } }]) {
+			const out = c.compileSources(sources, opts)
+			assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+			assert.ok(out.artifacts['A.sol'].contracts.A)
+		}
+		assert.deepEqual(remappings, [remapping])
+	}
+	mkdirSync(join(root, 'src'))
+	mkdirSync(join(root, 'lib/pkg/src'), { recursive: true })
+	mkdirSync(join(root, 'lib/preferred'))
+	writeFileSync(join(root, 'src/A.sol'), 'import "pkg/B.sol"; contract A is B {}')
+	writeFileSync(join(root, 'lib/pkg/src/B.sol'), 'contract Wrong {}')
+	writeFileSync(join(root, 'lib/preferred/B.sol'), 'contract B {}')
+	writeFileSync(join(root, 'foundry.toml'), '[profile.default]\nremappings=["pkg=lib/preferred"]\n')
+	assert.ok(Compiler.fromFoundryRoot(root).compileContract('A').artifact.contracts.A)
+	rmSync(join(root, 'foundry.toml'))
+	writeFileSync(join(root, 'remappings.txt'), 'pkg/=lib/preferred\n')
+	assert.ok(Compiler.fromFoundryRoot(root).compileProject().artifacts[join(root, 'src/A.sol')].contracts.A)
 })
