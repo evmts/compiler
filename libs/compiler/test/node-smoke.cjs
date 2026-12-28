@@ -3009,6 +3009,133 @@ for (const solcVersion of ['0.5.17', '0.6.8', '0.6.12']) {
 	})
 }
 
+test('Windows inventories on two roots keep one identity without a parsing mode', {
+	skip: process.platform !== 'win32' || !Compiler.isSolcVersionInstalled('0.7.2'),
+}, (t) => {
+	const dir = workspace(t),
+		root = join(dir, 'app'),
+		deps = join(dir, 'deps'),
+		[a, b] = ['A.sol', 'B.sol'].map((name) => join(root, 'contracts', name)),
+		l = join(deps, 'L.sol')
+	mkdirSync(join(root, 'contracts'), { recursive: true })
+	mkdirSync(deps)
+	const literal = (file) => file.replaceAll('\\', '/')
+	writeFileSync(l, 'contract L {}')
+	writeFileSync(
+		b,
+		'import {L} from "../../deps/L.sol"; contract B { function same(B) internal pure {} function take(L) internal pure {} }',
+	)
+	writeFileSync(
+		a,
+		'import {B} from "./B.sol"; import {B as Other} from "' +
+			literal(b) +
+			'"; import {L} from "' +
+			literal(l) +
+			'"; contract A is B { function run(Other b, L l) external pure { same(b); take(l); } }',
+	)
+	for (const allowPaths of [[], [deps]]) {
+		const compiler = Compiler.fromHardhatRoot(root, { solcVersion: '0.7.2', slashPaths: false, allowPaths })
+		const out = compiler.compileFiles([a, b, l])
+		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+		assert.deepEqual(Object.keys(out.artifacts).sort(), [a, b, l].sort())
+		assert.equal(out.artifacts[a].contracts.A.abi[0].name, 'run')
+	}
+})
+
+test('Windows drive imports in callback dependencies keep one identity', {
+	skip: process.platform !== 'win32',
+}, (t) => {
+	const dir = workspace(t),
+		root = join(dir, 'app'),
+		deps = join(dir, 'deps'),
+		a = join(root, 'contracts', 'A.sol'),
+		literal = (...parts) => join(dir, ...parts).replaceAll('\\', '/')
+	mkdirSync(join(root, 'contracts'), { recursive: true })
+	mkdirSync(deps)
+	writeFileSync(join(deps, 'C.sol'), 'contract C {}')
+	writeFileSync(
+		join(deps, 'B.sol'),
+		'import "' + literal('deps', 'C.sol') + '"; contract B { function take(C) internal pure {} }',
+	)
+	writeFileSync(join(root, 'contracts', 'D.sol'), 'contract D {}')
+	const remappings = [
+		'pkg/=' + deps + '\\',
+		join(dir, 'alias') + '\\=' + deps + '\\',
+		join(dir, 'own') + '\\=' + join(root, 'contracts') + '\\',
+		join(dir, 'near') + '\\=contracts\\',
+	]
+	for (const solcVersion of ['0.7.2', '0.8.30'].filter((v) => Compiler.isSolcVersionInstalled(v))) {
+		const options = { solcVersion, slashPaths: false, allowPaths: [deps], remappings, cacheEnabled: false }
+		const compiler = Compiler.fromHardhatRoot(root, options)
+		for (const source of [
+			'import "pkg/B.sol"; import "pkg/C.sol"; contract A is B { function run(C c) external pure { take(c); } }',
+			// A remapped drive prefix can name a file that was not supplied.
+			'import {C} from "' +
+				literal('alias', 'C.sol') +
+				'"; import {C as Same} from "pkg/C.sol"; contract A { function run(C c, Same d) external pure returns (bool) { return c == d; } }',
+			'import {D} from "' +
+				literal('own', 'D.sol') +
+				'"; import {D as Same} from "./D.sol"; contract A { function run(D c, Same d) external pure returns (bool) { return c == d; } }',
+			'import {D} from "' +
+				literal('near', 'D.sol') +
+				'"; contract A { function run(D c, D d) external pure returns (bool) { return c == d; } }',
+		]) {
+			writeFileSync(a, source)
+			for (const out of [compiler.compileProject(), compiler.compileContract('A'), compiler.compileFiles([a])]) {
+				assert.equal(out.hasCompilerErrors(), false, solcVersion + JSON.stringify(out.errors))
+				assert.equal(out.artifacts[a].contracts.A.abi[0].name, 'run')
+			}
+		}
+	}
+})
+
+test('parsed imports publish file paths when solc omits the imported units', (t) => {
+	const dir = workspace(t),
+		root = join(dir, 'app'),
+		deps = join(dir, 'deps'),
+		a = join(root, 'contracts', 'A.sol'),
+		vendored = join(root, 'vendor', 'L.sol'),
+		{ sep } = require('node:path')
+	for (const path of [join(root, 'contracts'), join(root, 'vendor'), deps]) mkdirSync(path, { recursive: true })
+	writeFileSync(vendored, 'contract L {}')
+	writeFileSync(a, 'import "L.sol"; contract A is L {}')
+	const options = { slashPaths: false, includePaths: ['vendor'], allowPaths: [deps], cacheEnabled: false }
+	const compiler = Compiler.fromHardhatRoot(root, options)
+	const imported = (out) => {
+		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+		return out.artifactsJson.sources[a].ast.nodes.find((node) => node.nodeType === 'ImportDirective').absolutePath
+	}
+	// An absolute rule makes every unit name in the graph absolute.
+	const remappings = [join(root, 'unused') + sep + '=' + join(root, 'contracts') + sep]
+	const parsing = { solcSettings: { stopAfter: 'parsing' } }
+	for (const opts of [{}, parsing])
+		assert.equal(imported(compiler.compileFiles([a], { remappings, ...opts })), vendored)
+	if (process.platform !== 'win32') return
+	const l = join(deps, 'L.sol')
+	writeFileSync(l, 'contract L {}')
+	writeFileSync(a, 'import "' + l.replaceAll('\\', '/') + '"; contract A is L {}')
+	for (const out of [compiler.compileProject(parsing), compiler.compileFiles([a], parsing)])
+		assert.equal(imported(out), l)
+})
+
+test('legacy inline builds do not write to the Windows working directory', {
+	skip: process.platform !== 'win32' || !Compiler.isSolcVersionInstalled('0.7.2'),
+}, (t) => {
+	const root = workspace(t),
+		original = process.cwd(),
+		past = new Date('2020-01-01T00:00:00Z'),
+		{ statSync, utimesSync } = require('node:fs')
+	try {
+		process.chdir(root)
+		utimesSync(root, past, past)
+		const out = new Compiler({ solcVersion: '0.7.2', cacheEnabled: false }).compileSource('contract A {}')
+		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+		assert.equal(statSync(root).mtimeMs, past.getTime())
+	} finally {
+		process.chdir(original)
+	}
+})
+
 test('named builds find a contract that legacy discovery had to exclude', {
 	skip: process.platform === 'win32' || !Compiler.isSolcVersionInstalled('0.6.12'),
 }, (t) => {

@@ -159,8 +159,8 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
 - `libs/compiler/zig/Input.zig` bad742b5fc4380824cc21c4ae16418b4ecf35535819c7415a8092f6b051bdc06
 - `libs/compiler/zig/LinuxSpawn.zig` 197f216bf07245a93045ed9fb26a9d6f96a4ffcb55ad1b307ae272ac515aa379
 - `libs/compiler/zig/Output.zig` 3d981cc30144f660cfb50faa0feaf61cfdedc1923e41889da7c51894354dbb0d
-- `libs/compiler/zig/Process.zig` 018595178ac75a3cd4e866c8580dfb205aeb2368ab77d244c4c9b43336c45458
-- `libs/compiler/zig/Project.zig` ac1e5ae225d850115f66729571ef725f4f55f2a9dc9d2962c805665ced87883b
+- `libs/compiler/zig/Process.zig` 4ebd95aeb5f09294d45453b7d896db48e39fde972b16f90954ba93bbe9a359b9
+- `libs/compiler/zig/Project.zig` 075989f3bc4a8bea32e40cebb13c26e6e1ffaaf16cbfa3ad9f8f04c4d1c7bdb6
 - `libs/compiler/zig/Solc.zig` 5737dd644024a4de57ac7b14b086cf00b26136a8476f5f9c878ad0f0cd527b44
 - `libs/compiler/zig/ast/edges.zig` f3bc44026a350cefc360e06d64e05546a213c7c613e44b3d882b670af7a3c834
 - `libs/compiler/zig/ast/stitch.zig` 259ba4e12c9ca6d753560a787a6144c6c453e7939a2da698072a4449684b8b8c

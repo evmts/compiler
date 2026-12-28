@@ -1196,7 +1196,8 @@ class CompileOutput {
 			const items = Object.hasOwn(raw.contracts, path) ? raw.contracts[path] : {}
 			const ast = vyper ? undefined : file.ast
 			if (ast) normalizeNodes(ast)
-			if (ast && renamed) {
+			// Parsing alone omits imported units, so inspect the nodes themselves.
+			if (ast) {
 				for (const node of [ast, ...ast.nodes]) {
 					if (node.absolutePath) node.absolutePath = rename(node.absolutePath)
 				}

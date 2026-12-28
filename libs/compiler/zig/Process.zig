@@ -85,7 +85,8 @@ pub fn run(
         if (err != error.UnknownImportFlag or vyper or options.base_path != null) return err;
         var nonce: [16]u8 = undefined;
         io.random(&nonce);
-        const prefix = if (@import("builtin").os.tag == .windows) "" else "/tmp/";
+        const prefix = try tempPrefix(allocator);
+        defer allocator.free(prefix);
         const empty = try std.fmt.allocPrint(allocator, "{s}tevm-empty-{x}", .{ prefix, &nonce });
         defer allocator.free(empty);
         const parent = Io.Dir.cwd();
@@ -95,6 +96,18 @@ pub fn run(
         // cwd avoids reading imports from the parent process's directory.
         return invoke(allocator, io, options, .{ .path = empty }, &.{ options.solc, "--standard-json" }, input, max_output_bytes);
     };
+}
+
+fn tempPrefix(allocator: Allocator) ![]u8 {
+    if (@import("builtin").os.tag != .windows) return allocator.dupe(u8, "/tmp/");
+    const windows = struct {
+        extern "kernel32" fn GetTempPathW(len: u32, buffer: [*]u16) callconv(.winapi) u32;
+    };
+    // The result is at most MAX_PATH + 1 units and ends with a separator.
+    var buffer: [262]u16 = undefined;
+    const len = windows.GetTempPathW(buffer.len, &buffer);
+    if (len == 0 or len > buffer.len) return error.InvalidPath;
+    return std.unicode.wtf16LeToWtf8Alloc(allocator, buffer[0..len]);
 }
 
 fn invoke(allocator: Allocator, io: Io, options: Options, cwd: std.process.Child.Cwd, argv: []const String, input: String, max_output_bytes: usize) ![]u8 {
