@@ -36,7 +36,7 @@ Inline Solidity in synthetic projects writes the source and a standard JSON arti
 
 Relative `includePaths` and `libraryPaths` resolve from the project root. Relative `allowPaths` use the calling process's working directory. The bridge looks for `~/.svm` first, then the platform data directory used by svm-rs. Linux ARM64 uses the pinned svm-rs community builds through solc 0.8.30 and official releases from 0.8.31 onward.
 
-Foundry projects use the default TOML profile. Hardhat projects read the newest build-info JSON and do not execute JavaScript configuration. Project builds use one installed compiler version. Supply all files for a hermetic source map. Use `compileProject` to resolve filesystem dependencies, which bypass the memory cache. See the [native API guide](https://github.com/evmts/compiler/blob/main/libs/compiler/zig/README.md) for limits and verification.
+Foundry projects use the profile, `FOUNDRY_*` variables, remappings and skipped files that forge would use. Hardhat projects read the newest build-info JSON and do not execute JavaScript configuration. Project builds use one installed compiler version. Supply all files for a hermetic source map. Use `compileProject` to resolve filesystem dependencies. See the [native API guide](https://github.com/evmts/compiler/blob/main/libs/compiler/zig/README.md) for limits and verification.
 
 ## Usage
 
@@ -83,7 +83,7 @@ With caching enabled, synthetic projects store inline inputs under `.tevm/virtua
 import { Compiler } from '@tevm/compiler-rs'
 import { join } from 'node:path'
 
-// Read the default foundry.toml profile and remappings.
+// Read foundry.toml, FOUNDRY_PROFILE and the remappings of every library.
 const foundryRoot = join(process.cwd(), 'projects', 'foundry-sample')
 const foundryCompiler = Compiler.fromFoundryRoot(foundryRoot, {
 	solcVersion: '0.8.30',

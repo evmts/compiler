@@ -141,6 +141,8 @@ zig build test -Dfilter="fuzz standard JSON" --fuzz=10000
 zig build test -Dfilter="fuzz control flow" --fuzz=10000
 zig build test -Dfilter="fuzz memo" --fuzz=10000
 zig build test -Dfilter="fuzz compiler responses" --fuzz=10000
+zig build test -Dfilter="fuzz skip patterns" --fuzz=10000
+zig build test -Dfilter="fuzz import scanner" --fuzz=10000
 bash scripts/verify.sh
 ```
 
@@ -248,16 +250,30 @@ if (output.hasCompilerErrors()) return error.CompilationFailed;
 
 Choose `.foundry`, `.hardhat` or `.synthetic` explicitly. Inspect
 `project.paths` for canonical roots and resolved directories. The Foundry
-adapter reads the default profile's paths, version, optimizer, EVM version,
-via-IR flag and remappings. Omitted paths use Foundry's directory detection
+adapter combines settings in forge's order: the global
+`~/.foundry/foundry.toml`, the project file and the file it `extends`,
+`[profile.default]`, the profile named by `FOUNDRY_PROFILE`, then
+`FOUNDRY_*` and `DAPP_*` variables. `FOUNDRY_CONFIG` replaces the project
+file. Use `Project.openWith` to pass the home directory and variables from
+Zig. JavaScript passes its own. The adapter reads paths, version, optimizer
+and its details, EVM version, via-IR, libraries, metadata, revert strings,
+model checker, remappings and `skip`. Files that match `skip` stay out of
+`compileProject`, but another file can import them and `compileContract`
+can select them. Two defaults follow foundry-config 0.2.0 and not current
+forge releases: the optimizer runs, and the EVM version is Paris. Each
+build uses one compiler version, so `compilation_restrictions` and
+`additional_compiler_profiles` have no effect. Omitted paths use Foundry's directory detection
 for `src` or `contracts`, `out` or `artifacts`, and installed library roots.
 Explicit TOML paths take precedence. Source links are followed within the
 project and configured roots. For Foundry and Hardhat, a package symlink
 in a library root (including `node_modules/@scope/pkg`) can point to a
 workspace checkout. Imports through that package must resolve inside the
 package or an explicitly permitted root. This does not add the workspace
-to solc's allowed paths. The Foundry adapter merges explicit mappings from TOML and remappings.txt
-before adding conventional library mappings for lib/*/src. A TOML solc
+to solc's allowed paths. Remappings match the output of `forge remappings` 1.5.1. The first
+rule for a prefix and context wins, in this order: `FOUNDRY_REMAPPINGS`,
+remappings.txt, foundry.toml, the configuration of each library, and
+packages found in the library roots, including nested ones. A library with
+an invalid configuration contributes only the packages found in it. A TOML solc
 path is ignored. Select a trusted executable explicitly. The Hardhat adapter reads compiler settings
 from the newest external build-info JSON with deterministic filename tie breaking.
 If the record is unreadable, larger than 128 MiB, or malformed, the compiler
@@ -275,8 +291,14 @@ If solc cannot load an absolute import, the resolver supplies that file under
 its exact name only when its canonical path is within the project, search
 roots or explicitly allowed paths. In-memory sources retain their original keys. JavaScript maps project artifacts
 back to their absolute paths. Use `compileProject`
-for all Solidity sources, including the test and script trees in both Foundry and Hardhat. A contract name must be unique. `compileContract` uses solc in parsing mode
-to discover the selected unit and its transitive imports before type checking.
+for all Solidity sources, including the test and script trees in both Foundry and Hardhat. A contract name must be unique.
+A project build first reads the import directives of its sources, resolves
+them with the project's remappings and search paths, and supplies every file
+to one solc run without filesystem access. Both caches can keep such a build.
+The scanner declines text that solc rejects or that releases read differently.
+solc then discovers the imports, as it does for an import that is missing,
+ambiguous or absolute. `compileContract` supplies only the file that declares
+the contract and its transitive imports.
 Imported contracts can be selected directly. The search follows import
 directives from project sources and skips unreferenced library files.
 It narrows `output.contracts` and keeps the complete backend response for
@@ -298,8 +320,8 @@ Identical files retain their timestamps. Use `Project.virtualSourcePath` and
 `writeVirtualArtifacts` for inline Solidity in synthetic workspaces.
 
 Per-call settings take precedence over project defaults. An explicit
-project version must match the executable. If a source import is missing
-from the enumerated graph, the project resolves it through solc with
+project version must match the executable. If the import scanner declines a
+project, solc resolves the missing imports with
 project-specific base, library and allowed paths. This also applies to
 inline Solidity on the Foundry and Hardhat Node compilers. solc cannot receive
 an allowed path that contains a comma, so the project supplies the imported

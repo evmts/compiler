@@ -1,7 +1,8 @@
 //! Filesystem project inventory and compiler settings. No JavaScript config
 //! evaluation, shell interpolation, implicit installation or process-wide cwd changes.
 const std = @import("std");
-const toml = @import("toml");
+const Foundry = @import("Foundry.zig");
+const Imports = @import("Imports.zig");
 const Input = @import("Input.zig");
 const Output = @import("Output.zig");
 const Options = @import("Process.zig").Options;
@@ -29,47 +30,13 @@ pub const Paths = struct {
     virtual_sources: ?String,
 };
 
-const Profile = struct {
-    src: ?String = null,
-    out: ?String = null,
-    @"test": String = "test",
-    script: String = "script",
-    cache_path: String = "cache",
-    libs: ?[]const String = null,
-    remappings: []const String = &.{},
-    include_paths: []const String = &.{},
-    allow_paths: []const String = &.{},
-    solc_version: ?String = null,
-    solc: ?String = null,
-    evm_version: ?String = null,
-    evm: struct { version: ?String = null } = .{},
-    optimizer: ?bool = null,
-    optimizer_runs: ?u32 = null,
-    via_ir: ?bool = null,
-};
-
-const Foundry = struct {
-    profile: struct { default: Profile = .{} } = .{},
-};
-
 // Hardhat settings are forwarded verbatim. Check nested shapes first so
 // a partial write cannot supply a version pin without usable settings.
 const StandardSettings = struct {
     optimizer: ?struct {
         enabled: bool = false,
         runs: u32 = 200,
-        details: ?struct {
-            peephole: ?bool = null,
-            inliner: ?bool = null,
-            jumpdestRemover: ?bool = null,
-            orderLiterals: ?bool = null,
-            deduplicate: ?bool = null,
-            cse: ?bool = null,
-            constantOptimizer: ?bool = null,
-            simpleCounterForLoopUncheckedIncrement: ?bool = null,
-            yul: ?bool = null,
-            yulDetails: ?struct { stackAllocation: ?bool = null, optimizerSteps: ?String = null } = null,
-        } = null,
+        details: ?Foundry.OptimizerDetails = null,
     } = null,
     debug: ?struct {
         revertStrings: ?enum { default, strip, debug, verboseDebug } = null,
@@ -80,20 +47,7 @@ const StandardSettings = struct {
         bytecodeHash: ?enum { ipfs, bzzr1, none } = null,
         appendCBOR: ?bool = null,
     } = null,
-    modelChecker: ?struct {
-        contracts: ?std.json.ArrayHashMap([]const String) = null,
-        engine: ?enum { all, bmc, chc, none } = null,
-        timeout: ?u64 = null,
-        targets: ?[]const String = null,
-        invariants: ?[]const String = null,
-        solvers: ?[]const String = null,
-        showUnproved: ?bool = null,
-        showUnsupported: ?bool = null,
-        showProvedSafe: ?bool = null,
-        divModWithSlacks: ?bool = null,
-        extCalls: ?String = null,
-        bmcLoopIterations: ?u64 = null,
-    } = null,
+    modelChecker: ?Foundry.ModelChecker = null,
     stopAfter: ?enum { parsing } = null,
     eofVersion: ?u32 = null,
     evmVersion: ?String = null,
@@ -109,15 +63,25 @@ const BuildInfo = struct {
 };
 
 io: Io,
-hardhat_settings: ?std.json.Value = null,
+/// Settings beyond the typed ones, from Hardhat build info or foundry.toml.
+standard_settings: ?std.json.Value = null,
 arena: *std.heap.ArenaAllocator,
 layout: Layout,
 paths: Paths,
 settings: Input.Settings,
 solc_version: ?String,
 ignored_paths: []const String = &.{},
+/// Patterns from the `skip` list of foundry.toml.
+skipped: []const String = &.{},
 
+/// Open a project without values from the environment. See openWith.
 pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project {
+    return openWith(allocator, io, root, layout, .{});
+}
+
+/// `environment` supplies the variables and the home directory that Foundry
+/// configuration can depend on. Other layouts ignore it.
+pub fn openWith(allocator: Allocator, io: Io, root: String, layout: Layout, environment: Foundry.Environment) !Project {
     const arena = try allocator.create(std.heap.ArenaAllocator);
     errdefer allocator.destroy(arena);
     arena.* = .init(allocator);
@@ -131,8 +95,8 @@ pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project
     // A synthetic workspace can remain virtual until publication.
     const dir = if (layout == .foundry) try Dir.openDirAbsolute(io, absolute, .{}) else Dir.cwd();
     defer if (layout == .foundry) dir.close(io);
-    const profile: Profile = switch (layout) {
-        .foundry => try loadFoundry(a, io, dir),
+    const profile: Foundry.Profile = switch (layout) {
+        .foundry => try Foundry.load(a, io, dir, environment),
         .hardhat => .{ .src = "contracts", .out = "artifacts", .libs = &.{"node_modules"} },
         .synthetic => .{ .src = ".", .out = ".tevm/out", .cache_path = ".tevm/cache", .libs = &.{}, .script = "scripts" },
     };
@@ -157,9 +121,9 @@ pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project
                 .optimizer = .{ .enabled = profile.optimizer orelse true, .runs = profile.optimizer_runs orelse 200 },
                 .evm_version = profile.evm_version orelse profile.evm.version orelse "paris",
                 .via_ir = profile.via_ir orelse false,
-                .remappings = profile.remappings,
+                .remappings = try Foundry.remappings(a, io, absolute, dir, profile, environment),
             };
-            settings.remappings = try foundryRemappings(a, io, dir, profile);
+            standard = try profile.standard(a, settings.remappings.?);
         },
         .hardhat => if (latestBuildInfo(a, io, build_infos) catch |err| switch (err) {
             error.OutOfMemory, error.Canceled => return err,
@@ -209,7 +173,7 @@ pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project
         .allowed_paths = try resolveAll(a, absolute, profile.allow_paths, true),
         .virtual_sources = if (layout == .synthetic) try resolve(a, absolute, ".tevm/virtual-sources") else null,
     };
-    var project: Project = .{ .arena = arena, .io = io, .paths = paths, .layout = layout, .settings = settings, .hardhat_settings = standard, .solc_version = version };
+    var project: Project = .{ .arena = arena, .io = io, .paths = paths, .layout = layout, .settings = settings, .standard_settings = standard, .solc_version = version, .skipped = profile.skip };
     project.paths.allowed_paths = try project.canonicalPaths(a, paths.allowed_paths);
     return project;
 }
@@ -219,96 +183,6 @@ pub fn deinit(self: *Project) void {
     self.arena.deinit();
     a.destroy(self.arena);
     self.* = undefined;
-}
-
-fn hasDir(dir: Dir, io: Io, name: String) !bool {
-    const opened = dir.openDir(io, name, .{}) catch |err| switch (err) {
-        error.FileNotFound, error.NotDir => return false,
-        else => return err,
-    };
-    opened.close(io);
-    return true;
-}
-
-// The default Foundry profile also recognizes Hardhat-style directories.
-// Resolve defaults only for absent fields, including an explicit empty libs.
-fn loadFoundry(a: Allocator, io: Io, dir: Dir) !Profile {
-    var profile = try readProfile(a, io, dir);
-    if (profile.src == null) profile.src = if (!try hasDir(dir, io, "src") and try hasDir(dir, io, "contracts")) "contracts" else "src";
-    if (profile.out == null) profile.out = if (!try hasDir(dir, io, "out") and try hasDir(dir, io, "artifacts")) "artifacts" else "out";
-    if (profile.libs == null) profile.libs = if (try hasDir(dir, io, "node_modules"))
-        if (try hasDir(dir, io, "lib")) &.{ "lib", "node_modules" } else &.{"node_modules"}
-    else
-        &.{"lib"};
-    return profile;
-}
-
-fn readProfile(a: Allocator, io: Io, dir: Dir) !Profile {
-    const bytes = dir.readFileAlloc(io, "foundry.toml", a, .limited(1024 * 1024)) catch |err| switch (err) {
-        error.FileNotFound => return .{},
-        else => return err,
-    };
-    var parser = toml.Parser(Foundry).init(a);
-    defer parser.deinit();
-    // The nested parser arena is entirely backed by the project's arena.
-    const result = try parser.parseString(bytes);
-    return result.value.profile.default;
-}
-
-fn appendMapping(a: Allocator, mappings: *std.ArrayList(String), raw: String) !void {
-    const value = try @import("Compatibility.zig").remapping(a, raw);
-    const sep = std.mem.findScalar(u8, value, '=') orelse return error.InvalidRemapping;
-    if (sep == 0 or sep + 1 == value.len) return error.InvalidRemapping;
-    for (mappings.items) |prior| {
-        if (std.mem.startsWith(u8, prior, value[0 .. sep + 1])) return;
-    }
-    try mappings.append(a, value);
-}
-
-fn foundryRemappings(a: Allocator, io: Io, dir: Dir, profile: Profile) ![]const String {
-    var mappings: std.ArrayList(String) = .empty;
-    for (profile.remappings) |value| try appendMapping(a, &mappings, value);
-    for (try loadRemappings(a, io, dir)) |value| try appendMapping(a, &mappings, value);
-    const start = mappings.items.len;
-    for (profile.libs.?) |lib| {
-        const folder = dir.openDir(io, lib, .{ .iterate = true }) catch |err| switch (err) {
-            error.FileNotFound => continue,
-            else => return err,
-        };
-        defer folder.close(io);
-        var iterator = folder.iterate();
-        while (try iterator.next(io)) |entry| {
-            if ((entry.kind != .directory and entry.kind != .sym_link) or entry.name[0] == '.') continue;
-            const relative = try path.join(a, &.{ entry.name, "src" });
-            const source = folder.openDir(io, relative, .{}) catch |err| switch (err) {
-                error.FileNotFound, error.NotDir => continue,
-                else => return err,
-            };
-            source.close(io);
-            const base = try path.join(a, &.{ lib, relative });
-            if (path.sep != '/') std.mem.replaceScalar(u8, base, path.sep, '/');
-            const mapping = try std.fmt.allocPrint(a, "{s}/={s}/", .{ entry.name, base });
-            try appendMapping(a, &mappings, mapping);
-        }
-    }
-    std.mem.sortUnstable(String, mappings.items[start..], {}, less);
-    return mappings.items;
-}
-
-fn loadRemappings(a: Allocator, io: Io, dir: Dir) ![]const String {
-    const bytes = dir.readFileAlloc(io, "remappings.txt", a, .limited(1024 * 1024)) catch |err| switch (err) {
-        error.FileNotFound => return &.{},
-        else => return err,
-    };
-    var lines = std.mem.tokenizeScalar(u8, bytes, '\n');
-    var result: std.ArrayList(String) = .empty;
-    while (lines.next()) |line| {
-        const value = std.mem.trim(u8, line, " \t\r");
-        if (value.len == 0 or value[0] == '#') continue;
-        if (std.mem.findScalar(u8, value, '=') == null) return error.InvalidRemapping;
-        try result.append(a, value);
-    }
-    return result.items;
 }
 
 fn latestBuildInfo(a: Allocator, io: Io, folder: String) !?BuildInfo {
@@ -479,6 +353,15 @@ pub fn sourceFiles(self: Project, a: Allocator, io: Io, language: Input.Language
     return files.toOwnedSlice(a);
 }
 
+fn withoutSkipped(self: Project, a: Allocator, files: []const String) ![]const String {
+    var kept: std.ArrayList(String) = .empty;
+    for (files) |file| {
+        const name = if (within(self.paths.root, file)) file[self.paths.root.len + 1 ..] else file;
+        if (!try Foundry.skips(a, self.skipped, try portableName(a, name))) try kept.append(a, file);
+    }
+    return kept.items;
+}
+
 pub fn effectiveSettings(self: Project, overrides: Input.Settings) Input.Settings {
     if (overrides.json != null) return overrides;
     var merged = overrides;
@@ -489,12 +372,12 @@ pub fn effectiveSettings(self: Project, overrides: Input.Settings) Input.Setting
     return merged;
 }
 
-// Retain all Hardhat standard JSON fields (including optimizer details,
-// libraries and metadata). Typed overrides win. A raw JSON override is
+// Retain all standard JSON fields of the project (including optimizer
+// details, libraries and metadata). Typed overrides win. A raw JSON override is
 // already complete and is never merged with project settings.
 fn buildSettings(self: Project, a: Allocator, overrides: Input.Settings) !Input.Settings {
     const typed = self.effectiveSettings(overrides);
-    const profile = self.hardhat_settings orelse return typed;
+    const profile = self.standard_settings orelse return typed;
     if (typed.json != null) return typed;
     var values = try typed.standardObject(a);
     var it = profile.object.iterator();
@@ -1815,11 +1698,133 @@ fn withSelection(value: Output, entry: ?String) !Output {
     return result;
 }
 
+/// Every unit that a build needs, read from disk before solc runs. One solc
+/// run then replaces the discovery, retry and replay runs. The request also
+/// names its whole input, so both caches can keep the response.
+const Closure = struct {
+    project: Project,
+    /// The given units, then the files they import in the order found.
+    sources: std.ArrayList(Input.Source) = .empty,
+    given: usize,
+    units: std.StringHashMapUnmanaged(Imports.Unit) = .empty,
+    graph: ImportGraph = .{},
+    /// Canonical files of the imported units.
+    files: std.StringHashMapUnmanaged(String) = .empty,
+
+    // Null means that only solc can tell: the scanner declines a source, an
+    // import has an absolute name, or its file is missing, ambiguous or
+    // outside the permitted folders.
+    fn init(project: Project, a: Allocator, options: Options, given: []const Input.Source, settings: Input.Settings, limit: usize) !?Closure {
+        var self: Closure = .{ .project = project, .given = given.len };
+        var remaining = limit;
+        for (given) |src| {
+            if (path.isAbsolute(src.path) or drivePath(src.path) or src.content.len > remaining) return null;
+            remaining -= src.content.len;
+            try self.graph.edges.put(a, src.path, .empty);
+        }
+        try self.sources.appendSlice(a, given);
+        const requested = try requestedRemappings(a, settings);
+        const rules = try a.alloc(String, requested.len);
+        for (requested, rules) |raw, *rule| rule.* = if (settings.remapping_format == .solc) raw else try @import("Compatibility.zig").remapping(a, raw);
+        const search = try std.mem.concat(a, String, &.{ &.{project.paths.root}, options.include_paths });
+        const allowed = try std.mem.concat(a, String, &.{ search, options.allow_paths });
+        var next: usize = 0;
+        while (next < self.sources.items.len) : (next += 1) {
+            const src = self.sources.items[next];
+            const unit = try Imports.scan(a, src.content) orelse return null;
+            try self.units.put(a, src.path, unit);
+            var children: std.ArrayList(String) = .empty;
+            for (unit.imports) |raw| {
+                const name = try remapImport(a, src.path, try importSpelling(a, src.path, raw), rules);
+                if (name.len == 0 or path.isAbsolute(name) or drivePath(name)) return null;
+                const slot = try self.graph.edges.getOrPut(a, name);
+                if (!slot.found_existing) {
+                    slot.value_ptr.* = .empty;
+                    const found = project.dependency(a, search, allowed, name, &remaining) catch |err| switch (@as(anyerror, err)) {
+                        error.OutOfMemory, error.Canceled => return err,
+                        else => return null,
+                    };
+                    const dep = found orelse return null;
+                    try self.files.put(a, name, dep.physical);
+                    try self.sources.append(a, dep.source);
+                }
+                try children.append(a, name);
+            }
+            self.graph.edges.getPtr(src.path).?.* = children;
+        }
+        return self;
+    }
+
+    // Null leaves a missing or ambiguous name to the general path, which
+    // also excludes the declarations of files that do not parse.
+    fn select(self: Closure, a: Allocator, name: String) !?Selection {
+        var entry: ?Dependency = null;
+        for (self.sources.items) |src| {
+            if (!self.units.get(src.path).?.declares(name)) continue;
+            const physical = try self.file(a, src.path);
+            if (entry) |prior| {
+                if (std.mem.eql(u8, prior.physical, physical)) continue;
+                return null;
+            }
+            entry = .{ .source = src, .physical = physical };
+        }
+        const found = entry orelse return null;
+        const names = try a.alloc(String, self.sources.items.len);
+        for (self.sources.items, names) |src, *out| out.* = src.path;
+        return .{
+            .files = try self.graph.reachable(a, names[0..self.given], found.source.path),
+            .dependency = if (self.files.contains(found.source.path)) found else null,
+            .entry = found.source.path,
+        };
+    }
+
+    fn file(self: Closure, a: Allocator, unit: String) !String {
+        return self.files.get(unit) orelse Dir.cwd().realPathFileAlloc(self.project.io, try resolve(a, self.project.paths.root, unit), a);
+    }
+
+    // Null means that solc still misses a unit.
+    fn compile(self: Closure, a: Allocator, compiler: anytype, options: Options, requested: Input.Settings, selection: Selection) !?Output {
+        var sources = self.sources.items;
+        if (selection.entry) |entry| {
+            const names = try a.alloc(String, sources.len);
+            for (sources, names) |src, *out| out.* = src.path;
+            var needed: std.StringHashMapUnmanaged(void) = .empty;
+            for (try self.graph.reachable(a, names, entry)) |name| try needed.put(a, name, {});
+            var kept: std.ArrayList(Input.Source) = .empty;
+            for (sources) |src| if (needed.contains(src.path)) try kept.append(a, src);
+            sources = kept.items;
+        }
+        const settings = try self.project.settingsFor(a, requested, selection);
+        const saved = compiler.options;
+        defer compiler.options = saved;
+        compiler.options.base_path = null;
+        compiler.options.include_paths = &.{};
+        compiler.options.allow_paths = &.{};
+        var result = try compiler.compileSources(.solidity, sources, settings);
+        for (result.diagnostics) |diagnostic| {
+            if (diagnostic.missingImport() == null) continue;
+            result.deinit();
+            return null;
+        }
+        const retry = self.project.importedSettings(a, options, sources[0..selection.files.len], requested, settings, result, .files) catch |err| {
+            result.deinit();
+            return err;
+        };
+        if (retry) |corrected| {
+            result.deinit();
+            result = try compiler.compileSources(.solidity, sources, corrected);
+        }
+        return try withSelection(result, selection.entry);
+    }
+};
+
 fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings, target: ?String) !Output {
     const a = compiler.allocator;
     var scratch: std.heap.ArenaAllocator = .init(a);
     defer scratch.deinit();
-    const files = try self.sourceFiles(scratch.allocator(), compiler.io, .solidity);
+    var files = try self.sourceFiles(scratch.allocator(), compiler.io, .solidity);
+    // A contract requested by name stays available, as in the inventory.
+    if (target == null and self.skipped.len != 0) files = try self.withoutSkipped(scratch.allocator(), files);
     try self.checkVersion(a, compiler.io, compiler.options);
     // Empty project inventories are valid. No compiler ran, so there is
     // no input to publish. Explicit source requests still reject empty lists.
@@ -1838,6 +1843,14 @@ fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings,
     const disk_sources: ?[]const Input.Source = if (inspect) try readUnits(scratch.allocator(), compiler, root, names) else null;
     const rules = if (absolute_graph) try self.absoluteRemappings(scratch.allocator(), requested) else try self.relativeRemappings(scratch.allocator(), requested);
     const defaults = if (disk_sources) |initial| try self.resolveDiskImports(scratch.allocator(), compiler, initial, absolute_graph, rules) else rules;
+    if (!absolute_graph) {
+        const initial = disk_sources orelse try readUnits(scratch.allocator(), compiler, root, names);
+        const options = if (compiler.options.base_path == null) try self.resolverOptions(scratch.allocator(), compiler.options) else compiler.options;
+        if (try Closure.init(self, scratch.allocator(), options, initial, defaults, @TypeOf(compiler.*).max_input_bytes)) |closure| {
+            const selection = if (target) |name| try closure.select(scratch.allocator(), name) else Selection{ .files = names };
+            if (selection) |found| if (try closure.compile(scratch.allocator(), compiler, options, defaults, found)) |output| return output;
+        }
+    }
     var selection = if (target) |name| try self.selectFiles(scratch.allocator(), compiler, root, names, name, defaults) else Selection{ .files = names };
     // Imported targets can have a bare unit name and no inventory of
     // their own, but their imports still use the parent graph's rules.

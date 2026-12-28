@@ -1405,6 +1405,131 @@ test('empty synthetic and Hardhat roots produce no artifacts and Hardhat include
 	for (const n of ['S', 'T']) assert.ok(c.compileContract(n).artifact.contracts[n])
 })
 
+// Set variables only for the constructor, which reads them once.
+function withVariables(variables, create) {
+	const prior = Object.fromEntries(Object.keys(variables).map((name) => [name, process.env[name]]))
+	Object.assign(process.env, variables)
+	try {
+		return create()
+	} finally {
+		for (const [name, value] of Object.entries(prior)) {
+			if (value === undefined) delete process.env[name]
+			else process.env[name] = value
+		}
+	}
+}
+
+test('every Foundry compiler setting reaches solc', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'src'))
+	writeFileSync(
+		join(root, 'src/A.sol'),
+		'library L { function f(uint x) external pure returns(uint) { return x; } } contract A { function f(uint x) public pure returns(uint){ require(x > 1, "small"); return L.f(x); } }',
+	)
+	writeFileSync(
+		join(root, 'foundry.toml'),
+		`[profile.default]
+solc_version = "0.8.30"
+bytecode_hash = "none"
+cbor_metadata = false
+use_literal_content = true
+revert_strings = "strip"
+libraries = ["src/A.sol:L:0x1234567890123456789012345678901234567890"]
+[profile.default.optimizer_details]
+cse = true
+[profile.default.model_checker]
+engine = "chc"
+timeout = 1000
+contracts = { "src/A.sol" = ["A"] }
+[profile.ci]
+optimizer_runs = 7
+`,
+	)
+	const settings = (variables) => {
+		const c = withVariables(variables, () => Compiler.fromFoundryRoot(root, { buildInfoEnabled: true }))
+		const out = c.compileProject()
+		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.diagnostics))
+		assert.ok(out.artifacts[join(root, 'src/A.sol')].contracts.A.creationBytecode.hex.includes('1234567890'.repeat(4)))
+		const dir = c.getPaths().buildInfos
+		const { input } = JSON.parse(readFileSync(join(dir, readdirSync(dir)[0]), 'utf8'))
+		rmSync(dir, { recursive: true })
+		return input.settings
+	}
+	const base = settings({})
+	assert.equal(base.optimizer.runs, 200)
+	assert.equal(base.optimizer.details.cse, true)
+	assert.deepEqual(base.metadata, { useLiteralContent: true, bytecodeHash: 'none', appendCBOR: false })
+	assert.equal(base.debug.revertStrings, 'strip')
+	assert.deepEqual(base.libraries, { 'src/A.sol': { L: '0x1234567890123456789012345678901234567890' } })
+	assert.equal(base.modelChecker.engine, 'chc')
+	assert.equal(settings({ FOUNDRY_PROFILE: 'ci' }).optimizer.runs, 7)
+	assert.equal(settings({ FOUNDRY_PROFILE: 'ci', FOUNDRY_OPTIMIZER_RUNS: '9' }).optimizer.runs, 9)
+	assert.equal(settings({ DAPP_BUILD_OPTIMIZE_RUNS: '11' }).optimizer.runs, 11)
+})
+
+test('Foundry resolves the dependencies of a library, and its own settings', (t) => {
+	const root = workspace(t)
+	for (const dir of ['src', 'lib/token/contracts', 'lib/token/lib/math/src', 'lib/named/code'])
+		mkdirSync(join(root, dir), { recursive: true })
+	writeFileSync(join(root, 'foundry.toml'), '')
+	writeFileSync(join(root, 'lib/token/lib/math/src/Math.sol'), 'library Math {}')
+	writeFileSync(join(root, 'lib/token/contracts/Token.sol'), 'import "math/Math.sol"; contract Token {}')
+	writeFileSync(join(root, 'lib/named/foundry.toml'), '[profile.default]\nremappings=["@named/=code/"]\n')
+	writeFileSync(join(root, 'lib/named/code/Named.sol'), 'contract Named {}')
+	writeFileSync(
+		join(root, 'src/A.sol'),
+		'import "token/Token.sol"; import "@named/Named.sol"; contract A is Token, Named {}',
+	)
+	const c = Compiler.fromFoundryRoot(root)
+	const out = c.compileProject()
+	assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.diagnostics))
+	assert.ok(c.compileContract('A').artifact.contracts.A)
+})
+
+test('Foundry skip patterns leave files out of project builds but not out of reach', (t) => {
+	const root = workspace(t)
+	for (const dir of ['src/old', 'test']) mkdirSync(join(root, dir), { recursive: true })
+	writeFileSync(join(root, 'foundry.toml'), '[profile.default]\nskip=["test/**", "*/old/*"]\n')
+	writeFileSync(join(root, 'src/A.sol'), 'contract A {}')
+	writeFileSync(join(root, 'src/old/Old.sol'), 'contract Old {}')
+	writeFileSync(join(root, 'test/T.sol'), 'contract T { broken }')
+	const c = Compiler.fromFoundryRoot(root)
+	assert.deepEqual(Object.keys(c.compileProject().artifacts), [join(root, 'src/A.sol')])
+	assert.ok(c.compileContract('Old').artifact.contracts.Old)
+})
+
+test('an invalid Foundry configuration names the setting to correct', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'src'))
+	for (const [toml, message] of [
+		['[profile.default', /foundry\.toml/],
+		['[profile.default]\nbytecode_hash="sha1"', /foundry\.toml/],
+		['[profile.default]\nlibraries=["L"]', /file:Library:address/],
+		['[profile.default]\nextends="missing.toml"', /extends/],
+	]) {
+		writeFileSync(join(root, 'foundry.toml'), toml)
+		assert.throws(() => Compiler.fromFoundryRoot(root), message)
+	}
+})
+
+test('a compiler that crashes is reported by its signal', { skip: process.platform === 'win32' }, (t) => {
+	const root = workspace(t)
+	const bin = join(root, '.svm/0.8.30')
+	mkdirSync(bin, { recursive: true })
+	writeFileSync(join(bin, 'solc-0.8.30'), '#!/bin/sh\nkill -SEGV $$\n', { mode: 0o755 })
+	const script = `const { Compiler } = require(${JSON.stringify(join(__dirname, '..'))})
+		try { new Compiler({ cacheEnabled: false }).compileSource('contract A {}') } catch (e) { console.log(e.code, e.message) }`
+	const { execFileSync } = require('node:child_process')
+	const printed = execFileSync(process.execPath, ['-e', script], {
+		env: { ...process.env, HOME: root },
+		encoding: 'utf8',
+	})
+	assert.equal(
+		printed,
+		'CompilerProcessFailed Solc compilation failed: solc exited with signal: 11 (SIGSEGV)\n<empty output>\n',
+	)
+})
+
 test('Foundry inherits the Rust adapter defaults unless the profile or call overrides them', (t) => {
 	for (const pinned of [false, true]) {
 		const root = workspace(t)

@@ -17,7 +17,8 @@ pub const Options = struct {
     } = null,
 
     capture_input: bool = false,
-    /// Optional borrowed sink for stderr on nonzero compiler exit.
+    /// Optional borrowed sink for the reason when a compiler does not exit
+    /// with status 0: its exit status or signal, then what it printed.
     failure_log: ?*Io.Writer = null,
     solc: String = "solc",
     /// Optional trusted release for Foundry-compatible standard JSON settings.
@@ -164,9 +165,41 @@ fn invoke(allocator: Allocator, io: Io, options: Options, cwd: std.process.Child
         if (std.mem.find(u8, stderr, "unrecognised option '--no-import-callback'") != null or
             std.mem.find(u8, stderr, "unrecognized option '--no-import-callback'") != null)
             return error.UnknownImportFlag;
-        if (options.failure_log) |log| log.writeAll(stderr) catch {};
+        if (options.failure_log) |log| explain(log, argv[0], term, reader.reader(0).buffered(), stderr) catch {};
         return error.CompilerProcessFailed;
     }
     try written;
     return reader.toOwnedSlice(0);
+}
+
+// The words of Rust's ExitStatus. A signal means that the compiler crashed,
+// which no change to the installation or the options can repair.
+fn explain(log: *Io.Writer, tool: String, term: std.process.Child.Term, stdout: String, stderr: String) Io.Writer.Error!void {
+    try log.print("{s} exited with ", .{if (std.mem.find(u8, std.fs.path.basename(tool), "vyper") != null) "vyper" else "solc"});
+    switch (term) {
+        .exited => |code| try log.print("{s}: {d}", .{ if (@import("builtin").os.tag == .windows) "exit code" else "exit status", code }),
+        .signal, .stopped => |signal| {
+            try log.print("{s}: {d}", .{ if (term == .signal) "signal" else "stopped by signal", @backingInt(signal) });
+            if (std.enums.tagName(std.posix.SIG, signal)) |name| try log.print(" (SIG{s})", .{name});
+        },
+        .unknown => |status| try log.print("unknown status: {d}", .{status}),
+    }
+    const printed = std.mem.trim(u8, if (std.mem.trim(u8, stderr, " \t\r\n").len != 0) stderr else stdout, " \t\r\n");
+    try log.print("\n{s}", .{if (printed.len == 0) "<empty output>" else printed});
+}
+
+test "a failed compiler reports its status and what it printed" {
+    const t = std.testing;
+    const SIG = std.posix.SIG;
+    for ([_]struct { String, std.process.Child.Term, String, String, String }{
+        .{ "/a/solc-0.4.11", .{ .signal = SIG.SEGV }, "", "", "solc exited with signal: 11 (SIGSEGV)\n<empty output>" },
+        .{ "/a/solc-0.8.30", .{ .exited = 1 }, "ignored", " bad option\n", "solc exited with exit status: 1\nbad option" },
+        .{ "vyper", .{ .exited = 2 }, "from stdout\n", "\n", "vyper exited with exit status: 2\nfrom stdout" },
+    }) |case| {
+        if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+        var log: Io.Writer.Allocating = .init(t.allocator);
+        defer log.deinit();
+        try explain(&log.writer, case[0], case[1], case[2], case[3]);
+        try t.expectEqualStrings(case[4], log.written());
+    }
 }

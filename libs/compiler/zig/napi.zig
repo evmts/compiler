@@ -92,6 +92,7 @@ const Session = struct {
         layout: tevm.Project.Layout = .synthetic,
         path: String = "",
         home: String = "",
+        variables: std.json.ArrayHashMap(String) = .{},
         cache: bool = true,
     };
 
@@ -123,7 +124,7 @@ const Session = struct {
         if (builtin.os.tag == .linux) {
             session.compiler.options.launcher = .{ .spawn = @import("LinuxSpawn.zig").spawn, .environ = environ };
         }
-        session.project = if (options.root) |root| try tevm.Project.open(gpa, io, root, options.layout) else null;
+        session.project = if (options.root) |root| try tevm.Project.openWith(gpa, io, root, options.layout, .{ .home = options.home, .variables = options.variables }) else null;
         errdefer if (session.project) |*project| project.deinit();
         if (session.project) |*project| {
             try project.addSearchPaths(options.paths);
@@ -290,7 +291,7 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
             return encode(a, holes);
         },
         .hex => return encode(a, try (try tevm.Bytecode.fromHex(a, req.target)).toHex(a)),
-        .defaults => return encode(a, .{ .version = s.init_options.version, .settings = (s.project orelse return error.MissingProject).settings, .standard = s.project.?.hardhat_settings, .libraries = s.project.?.paths.libraries }),
+        .defaults => return encode(a, .{ .version = s.init_options.version, .settings = (s.project orelse return error.MissingProject).settings, .standard = s.project.?.standard_settings, .libraries = s.project.?.paths.libraries }),
         .paths => return encode(a, (s.project orelse return error.MissingProject).paths),
         .compile, .files, .project, .contract => {
             const project = s.project;
@@ -429,7 +430,8 @@ fn invokeRequest(env: Env, info: Info) !?Value {
         }
         const detail = std.mem.trim(u8, failure.written(), " \t\r\n");
         if (err != error.CompilerProcessFailed or detail.len == 0) return err;
-        const message = try std.fmt.allocPrintSentinel(a, "Compiler process failed: {s}", .{detail[0..@min(4096, detail.len)]}, 0);
+        const tool = if (std.mem.startsWith(u8, detail, "vyper")) "Vyper" else "Solc";
+        const message = try std.fmt.allocPrintSentinel(a, "{s} compilation failed: {s}", .{ tool, detail[0..@min(4096, detail.len)] }, 0);
         _ = api.napi_throw_error(env, @errorName(err), message.ptr);
         return null;
     };

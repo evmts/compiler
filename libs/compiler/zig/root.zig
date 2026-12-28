@@ -13,6 +13,7 @@ pub const Output = @import("Output.zig");
 pub const Contract = Output.Contract;
 pub const Diagnostic = Output.Diagnostic;
 pub const Bytecode = @import("Bytecode.zig");
+pub const Foundry = @import("Foundry.zig");
 pub const Project = @import("Project.zig");
 pub const Solc = @import("Solc.zig");
 pub const Ast = @import("Ast.zig");
@@ -23,6 +24,8 @@ test {
     _ = Output;
     _ = Bytecode;
     _ = Ast;
+    _ = Foundry;
+    _ = @import("Imports.zig");
     _ = Project;
     _ = Solc;
 }

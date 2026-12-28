@@ -94,6 +94,17 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
   Publication is exclusive except for repairing a byte-identical verified
   ZIP stored at the executable path. The per-user installation directory
   and existing executables are trusted.
+- The import scanner returns slices of the source text, which outlives every
+  unit in the request arena. Its lexer checks each index against the length
+  of the text. Malformed or ambiguous text ends the scan without a result.
+  A project closure reads each logical unit once through the boundary checks
+  and byte budget above. It restores the compiler's search options before
+  returning, including after an error. solc then runs without callbacks.
+- Foundry configuration belongs to the trusted project. Each file is limited
+  to 1 MiB and is parsed in the project arena, which also owns the values
+  copied from environment variables. A skip pattern keeps one bit per token
+  while matching. Only its brace alternatives recurse.
+
 - The benchmark probe and example are standalone executables. Inputs to the
   probe are trusted test jobs. The sample counts control external compilation
   work and must not be exposed as a network service.
@@ -156,17 +167,19 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
 - `libs/compiler/zig/Compatibility.zig` e07c2e28afe1578e9589d4c4c1e32168dddc68e7c64894e321b369472d70e9d4
 - `libs/compiler/zig/Compiler.zig` 268144335f7bcc3762fd0542e0979b08883de8c1a29d8d1dab6465b1f7c84ab2
 - `libs/compiler/zig/DiskCache.zig` ae6f73fbe35d5c38f321168571822ebf5038e89f8fa4888506ba5b24ae263c1a
+- `libs/compiler/zig/Foundry.zig` 94363d6e0222e1f7eacdc243163301e540a1b0031cfb274e20fda2131a008b72
+- `libs/compiler/zig/Imports.zig` bdff0d40aefe24c3096a5222eec234f4b9d25b01fd7e1322df442bf18b9fc392
 - `libs/compiler/zig/Input.zig` bad742b5fc4380824cc21c4ae16418b4ecf35535819c7415a8092f6b051bdc06
 - `libs/compiler/zig/LinuxSpawn.zig` 197f216bf07245a93045ed9fb26a9d6f96a4ffcb55ad1b307ae272ac515aa379
 - `libs/compiler/zig/Output.zig` 3d981cc30144f660cfb50faa0feaf61cfdedc1923e41889da7c51894354dbb0d
-- `libs/compiler/zig/Process.zig` db544a1367fdd1c18961c8b89205cb2d98a19c420551fc04fb95e27e661aaab1
-- `libs/compiler/zig/Project.zig` c6abbc0441c865f95c7b3c74fa4459e816d99acfc0f88d1341b0f2755d344306
+- `libs/compiler/zig/Process.zig` 8b31b604952c2084672559ffffd3e2158fda25b77b6a113a911f1b7a5ca6b575
+- `libs/compiler/zig/Project.zig` 62dfdb1ca90fa6d67978a4fc03424afdf7e7b02e52a22f46315feb89eeb462cb
 - `libs/compiler/zig/Solc.zig` 9dc05d7dfb6ce656070f136e71d5bc159384f53280d801f3b39defb5e4f7ead5
 - `libs/compiler/zig/ast/edges.zig` b6a62bb72c793e2da12145e3247f3fffd33fcfdc3910ae159076bc4adfc76180
 - `libs/compiler/zig/ast/stitch.zig` 259ba4e12c9ca6d753560a787a6144c6c453e7939a2da698072a4449684b8b8c
 - `libs/compiler/zig/ast/tree.zig` c10fc8c1d8ecdb1edb4323fc1b1219d2e4b2464e26443b17962102ff46def28d
 - `libs/compiler/zig/example.zig` bc9c5da9eccc0e056023c699a7c16a49920d28718804dc4f97cb6d0c343c9eb6
 - `libs/compiler/zig/integration.zig` f184e27c0b79be0dcc495f4ea7e3e0b992864b83a770da864eb123d73218aedc
-- `libs/compiler/zig/napi.zig` 75049f4ad31634bed07495206d265aa06f14da18e582005a4abc94a1c4c26ae4
+- `libs/compiler/zig/napi.zig` cbe94b91aed864ffaca63f0e706096a72bf7f4861b68fb80c27f679cfc00e531
 - `libs/compiler/zig/probe.zig` c627bd9c0589123ea32753fcfb55b55e37b97b168174671ee6450d26c5ed12e9
-- `libs/compiler/zig/root.zig` 72a111095df76766d701cfc08a5237db92c2f223d2cf6cabe1c3b3f92b4462d7
+- `libs/compiler/zig/root.zig` 9667120470abbfcf8fe5371fd64b09b928c15684576d573c5f2713f8ff247563

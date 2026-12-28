@@ -6,7 +6,12 @@ const { homedir } = require('node:os')
 const { join, resolve } = require('node:path')
 const { Worker } = require('node:worker_threads')
 const create = require('./native.cjs')
-const env = () => ({ home: homedir(), path: process.env.PATH ?? '' })
+const env = () => ({
+	home: homedir(),
+	path: process.env.PATH ?? '',
+	// Foundry configuration can depend on these.
+	variables: Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(FOUNDRY|DAPP)_/.test(name))),
+})
 const tools = create(JSON.stringify(env()))
 // Follow svm-rs. An existing legacy directory always wins.
 function svm() {
@@ -44,6 +49,11 @@ const messages = {
 	AmbiguousFunction: 'Function name is ambiguous. Please provide a full function signature.',
 	FunctionNotFound: 'Target function not found for injectShadowAtEdges.',
 	UnknownLanguage: 'Unable to infer compiler language.',
+	InvalidFoundryConfig:
+		'Failed to load foundry configuration. Check the syntax and values in foundry.toml and the FOUNDRY_ variables.',
+	InvalidFoundryLibrary: 'Failed to load foundry configuration. Write each library as "file:Library:address".',
+	FoundryConfigNotFound:
+		'Failed to load foundry configuration. The file named by FOUNDRY_CONFIG or by `extends` does not exist.',
 	MixedInput: mixed,
 	InvalidAstSource: 'JSON sources must contain a Solidity AST object.',
 	MixedLanguages:
@@ -54,37 +64,46 @@ function call(session, req) {
 	try {
 		return JSON.parse(session(JSON.stringify(req)))
 	} catch (err) {
-		let message = messages[err.code]
-		if (err.code === 'EmptySources')
-			message =
-				req.op === 'files' ? 'compileFiles requires at least one path.' : 'compileSources requires at least one source.'
-		if (err.code === 'CompilerProcessFailed')
-			message =
-				err.message === err.code
-					? 'Compiler process failed. Check the installed version and compiler options.'
-					: err.message
-		if (req.op === 'hex') message = `Invalid hex-encoded bytecode: ${err.message}`
-		if (err.code === 'InvalidCompilerVersion') {
-			message =
-				req.target === ''
-					? 'Failed to parse solc version: empty string, expected a semver version'
-					: `Failed to parse solc version: unexpected character '${req.target?.[0] ?? ''}' while parsing major version number`
-		}
-		if (err.code === 'FileNotFound' && req.op === 'files') {
-			const missing = req.files.find((file) => !require('node:fs').existsSync(file))
-			if (missing) message = `Failed to read source file ${missing}: No such file or directory (os error 2)`
-		}
-		if (err.code === 'ContractNotFound') {
-			message =
-				req.op === 'contract'
-					? `No contract found for ${req.target}`
-					: req.name == null
-						? 'Invalid contract structure: No contract found in AST'
-						: `Invalid contract structure: Contract '${req.name}' not found`
-		}
-		if (!message) throw err
-		throw Object.assign(new Error(message, { cause: err }), { code: err.code })
+		throw explained(err, req)
 	}
+}
+
+function start(init) {
+	try {
+		return create(JSON.stringify(init))
+	} catch (err) {
+		throw explained(err, {})
+	}
+}
+
+function explained(err, req) {
+	let message = messages[err.code]
+	if (err.code === 'EmptySources')
+		message =
+			req.op === 'files' ? 'compileFiles requires at least one path.' : 'compileSources requires at least one source.'
+	if (err.code === 'CompilerProcessFailed')
+		message =
+			err.message === err.code
+				? 'Compiler process failed. Check the installed version and compiler options.'
+				: err.message
+	if (req.op === 'hex') message = `Invalid hex-encoded bytecode: ${err.message}`
+	if (err.code === 'InvalidCompilerVersion') {
+		const found = req.target ? `unexpected character '${req.target[0]}' while parsing major version number` : undefined
+		message = `Failed to parse solc version: ${found ?? `${req.target === '' ? 'empty string, ' : ''}expected a semver version`}`
+	}
+	if (err.code === 'FileNotFound' && req.op === 'files') {
+		const missing = req.files.find((file) => !require('node:fs').existsSync(file))
+		if (missing) message = `Failed to read source file ${missing}: No such file or directory (os error 2)`
+	}
+	if (err.code === 'ContractNotFound') {
+		message =
+			req.op === 'contract'
+				? `No contract found for ${req.target}`
+				: req.name == null
+					? 'Invalid contract structure: No contract found in AST'
+					: `Invalid contract structure: Contract '${req.name}' not found`
+	}
+	return message ? Object.assign(new Error(message, { cause: err }), { code: err.code }) : err
 }
 
 function enumValue(value, name, choices) {
@@ -326,23 +345,21 @@ function open(opts, project, { overrideVersion = false, requireSolc = opts.langu
 		}
 	}
 	if (!project || project.layout === 'synthetic') check(preflight)
-	const session = create(
-		JSON.stringify({
-			...env(),
-			svm: svm(),
-			version: project ? version : preflight,
-			override_version: overrideVersion,
-			vyper: opts.vyperSettings?.path,
-			...project,
-			cache: opts.cacheEnabled,
-			paths: {
-				include: opts.includePaths,
-				allow: opts.allowPaths,
-				libraries: opts.libraryPaths,
-				ignore: opts.ignoredPaths,
-			},
-		}),
-	)
+	const session = start({
+		...env(),
+		svm: svm(),
+		version: project ? version : preflight,
+		override_version: overrideVersion,
+		vyper: opts.vyperSettings?.path,
+		...project,
+		cache: opts.cacheEnabled,
+		paths: {
+			include: opts.includePaths,
+			allow: opts.allowPaths,
+			libraries: opts.libraryPaths,
+			ignore: opts.ignoredPaths,
+		},
+	})
 	if (project && project.layout !== 'synthetic') check(call(session, { op: 'defaults' }).version)
 	return session
 }

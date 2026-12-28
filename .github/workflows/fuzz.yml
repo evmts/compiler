@@ -35,6 +35,8 @@ jobs:
       - run: zig build test -Dfilter="fuzz control flow" --fuzz=10000
       - run: zig build test -Dfilter="fuzz memo" --fuzz=10000
       - run: zig build test -Dfilter="fuzz compiler responses" --fuzz=10000
+      - run: zig build test -Dfilter="fuzz skip patterns" --fuzz=10000
+      - run: zig build test -Dfilter="fuzz import scanner" --fuzz=10000
       - run: cargo test --locked snapshot_properties
       - run: pnpm run test:fuzz
       - run: pnpm nx run compiler:build
