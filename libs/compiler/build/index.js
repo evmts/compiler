@@ -1218,6 +1218,9 @@ class CompileOutput {
 				const deployed = item.evm?.deployedBytecode
 				if (deployed?.immutableReferences && !Object.keys(deployed.immutableReferences).length)
 					delete deployed.immutableReferences
+				// solc before 0.6 also emits the flags that stateMutability replaced.
+				if (item.abi?.some(({ constant, payable }) => constant != null || payable != null))
+					item.abi = importedAbi(item.abi)
 				item.abi?.sort(byAbiKind)
 				for (const code of [item.evm?.bytecode, deployed]) {
 					if (!code?.object) continue

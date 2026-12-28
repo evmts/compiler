@@ -2863,6 +2863,33 @@ test('library relocations and AST paths agree with the names of each build kind'
 	assert.notEqual(project[0], files[0])
 })
 
+test('releases before solc 0.6 publish ABIs without the replaced mutability flags', (t) => {
+	const source =
+		'contract A { uint public x; event E(uint a); constructor() public payable {} function() external payable {} function f() public pure {} }'
+	for (const solcVersion of ['0.4.26', '0.5.17'].filter((v) => Compiler.isSolcVersionInstalled(v))) {
+		const root = workspace(t),
+			a = join(root, 'contracts', 'A.sol')
+		mkdirSync(join(root, 'contracts'))
+		writeFileSync(a, source)
+		const compiler = Compiler.fromHardhatRoot(root, { solcVersion, cacheEnabled: false })
+		for (const out of [compiler.compileSource(source), compiler.compileFiles([a]), compiler.compileProject()]) {
+			const [{ abi }] = Object.values(Object.values(out.artifacts)[0].contracts)
+			assert.deepEqual(
+				abi.map((item) => [item.type, item.name, item.stateMutability]),
+				[
+					['constructor', undefined, 'payable'],
+					['fallback', undefined, 'payable'],
+					['function', 'f', 'pure'],
+					['function', 'x', 'view'],
+					['event', 'E', undefined],
+				],
+			)
+			assert.ok(abi.every((item) => !('constant' in item) && !('payable' in item)))
+			assert.deepEqual(Object.values(out.artifactsJson.contracts)[0].A.abi, abi)
+		}
+	}
+})
+
 test('solc 0.4.26 placeholders follow the published library names', {
 	skip: !Compiler.isSolcVersionInstalled('0.4.26'),
 }, (t) => {
@@ -3125,10 +3152,13 @@ test('Windows drive imports first seen in callback dependencies follow configure
 	writeFileSync(join(root, 'lib', 'pkg', 'Base.sol'), 'contract Base {}')
 	writeFileSync(join(root, 'lib', 'Dep.sol'), 'import "' + literal('deps', 'Ext.sol') + '"; contract Dep is Ext {}')
 	writeFileSync(join(deps, 'Base.sol'), 'contract Base {}')
+	// solc only reaches this importer after it has loaded the other files.
+	writeFileSync(join(root, 'lib', 'Late.sol'), 'import "' + literal('deps', 'Base.sol') + '"; contract Late {}')
 	for (const solcVersion of ['0.7.2', '0.8.30'].filter((v) => Compiler.isSolcVersionInstalled(v))) {
 		for (const [name, target, remappings] of [
 			['pkg/Base.sol', 'lib/pkg/Base.sol', [deps + '\\:pkg/=lib/pkg/']],
 			[literal('deps', 'Base.sol'), literal('deps', 'Base.sol'), []],
+			['lib/Late.sol', literal('deps', 'Base.sol'), []],
 			[literal('app', 'contracts', 'Shared.sol'), 'contracts/Shared.sol', []],
 		]) {
 			writeFileSync(join(deps, 'Ext.sol'), 'import "' + name + '"; contract Ext is Base {}')

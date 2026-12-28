@@ -1678,16 +1678,14 @@ fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const
                 if (encoded and drivePath(key)) {
                     // Remappings and other importers use the encoded name.
                     // Supply the plain one only if an alias has no effect.
-                    const slot = try aliased.getOrPut(a, key);
-                    if (!slot.found_existing) {
-                        slot.key_ptr.* = try a.dupe(u8, key);
-                        slot.value_ptr.* = pass;
-                    }
+                    // A later pass can find another importer of the file.
+                    const parent = if (d.source_location) |loc| tree.text(loc, "file") else "";
+                    const slot = try aliased.getOrPut(a, try std.mem.concat(a, u8, &.{ parent, ":", key }));
+                    if (!slot.found_existing) slot.value_ptr.* = pass;
                     if (slot.value_ptr.* == pass) {
                         alias_needed = true;
                         // Without a parsing mode, only supplied text can be
                         // searched for the literal.
-                        const parent = if (d.source_location) |loc| tree.text(loc, "file") else "";
                         if (!canParse(compiler.options) and parent.len != 0 and !seen.contains(parent)) {
                             const importer = try a.dupe(u8, parent);
                             try seen.put(a, importer, {});
