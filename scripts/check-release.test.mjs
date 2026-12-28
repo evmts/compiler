@@ -29,6 +29,12 @@ test('rejects incomplete native releases, wrong versions and bundler name collis
 		writeFileSync(file, 'fixture')
 	}
 	check()
+	const linux = join(build, 'compiler.linux-x64-gnu.node')
+	writeFileSync(linux, 'GLIBC_2.2.5\0GLIBC_2.28\0')
+	check()
+	writeFileSync(linux, 'GLIBC_2.2.5\0GLIBC_2.39\0')
+	assert.throws(check, { message: `${linux} needs glibc 2.39` })
+	writeFileSync(linux, 'fixture')
 	assert.throws(() => checkPackage(dir, '0.0.2'), assert.AssertionError)
 	writeManifest('@tevm/compiler')
 	assert.throws(check, assert.AssertionError)

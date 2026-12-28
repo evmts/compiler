@@ -3052,6 +3052,28 @@ test('import order does not decide whether a linked package is found', { skip: p
 		const out = c.compileProject()
 		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
 	}
+	// The request supplies neither the library nor the file behind the link.
+	mkdirSync(join(root, 'lib'))
+	writeFileSync(join(root, 'lib/T.sol'), 'contract T {}')
+	writeFileSync(join(dir, 'pkg/B.sol'), 'import "./T.sol"; contract B is T {}')
+	for (const solcVersion of ['0.6.12', '0.8.30'].filter((v) => Compiler.isSolcVersionInstalled(v))) {
+		const versioned = Compiler.fromHardhatRoot(root, { solcVersion, cacheEnabled: false })
+		for (const [absolute, other] of [
+			['lib/T.sol', '../lib/T.sol'],
+			['node_modules/pkg/T.sol', '../node_modules/pkg/B.sol'],
+		]) {
+			writeFileSync(
+				join(root, 'contracts/A.sol'),
+				`import "${root}/${absolute}"; import "./B.sol"; contract A { T t; }`,
+			)
+			writeFileSync(join(root, 'contracts/B.sol'), `import "${other}";`)
+			for (const out of [versioned.compileProject(), versioned.compileFiles([join(root, 'contracts/A.sol')])]) {
+				assert.equal(out.hasCompilerErrors(), false, `${solcVersion} ${absolute}: ${JSON.stringify(out.errors)}`)
+				const units = Object.keys(out.artifactsJson.sources).filter((path) => path.endsWith('T.sol'))
+				assert.deepEqual(units, [join(root, absolute)])
+			}
+		}
+	}
 	// The include path finds this name. The project has no such file.
 	writeFileSync(join(root, 'contracts/A.sol'), 'import "pkg/T.sol"; contract A is T {}')
 	writeFileSync(join(root, 'contracts/B.sol'), `import "${root}/pkg/T.sol"; contract B is T {}`)
@@ -3077,6 +3099,62 @@ test('solc 0.4.11 compiles a contract selected by name', {
 			['f'],
 		)
 	}
+})
+
+test('solc installs download through the configured proxy', async (t) => {
+	const requests = []
+	let tunnels = false
+	const proxy = require('node:http').createServer()
+	proxy.on('connect', (request, socket, head) => {
+		requests.push([request.url, request.headers['proxy-authorization']])
+		if (!tunnels) return socket.end('HTTP/1.1 407 Proxy Authentication Required\r\n\r\n')
+		const [host, port] = request.url.split(':')
+		const target = require('node:net').connect(port, host, () => {
+			socket.write('HTTP/1.1 200 Connection established\r\n\r\n')
+			target.write(head)
+			socket.pipe(target).pipe(socket)
+		})
+		target.on('error', () => socket.destroy())
+		socket.on('error', () => target.destroy())
+	})
+	await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve))
+	const home = workspace(t)
+	mkdirSync(join(home, '.svm'))
+	for (const name of [
+		'HTTPS_PROXY',
+		'https_proxy',
+		'ALL_PROXY',
+		'all_proxy',
+		'NO_PROXY',
+		'no_proxy',
+		'SSL_CERT_FILE',
+		'HOME',
+		'USERPROFILE',
+	]) {
+		const value = process.env[name]
+		delete process.env[name]
+		t.after(() => {
+			if (value == null) delete process.env[name]
+			else process.env[name] = value
+		})
+	}
+	t.after(() => proxy.close())
+	process.env.HOME = process.env.USERPROFILE = home
+	process.env.https_proxy = `http://user:p%40ss@127.0.0.1:${proxy.address().port}`
+	// A malformed certificate must neither stop the process nor fail the install.
+	process.env.SSL_CERT_FILE = join(home, 'roots.pem')
+	writeFileSync(process.env.SSL_CERT_FILE, '-----BEGIN CERTIFICATE-----\nMAA=\n-----END CERTIFICATE-----\n')
+	await assert.rejects(Compiler.installSolcVersion('0.4.11'), /ProxyRefusedConnection/)
+	assert.equal(requests.length, 1)
+	assert.match(requests[0][0], /^(binaries\.soliditylang\.org|raw\.githubusercontent\.com):443$/)
+	assert.equal(requests[0][1], 'Basic ' + Buffer.from('user:p@ss').toString('base64'))
+	assert.equal(Compiler.isSolcVersionInstalled('0.4.11'), false)
+	// The rest needs the release server.
+	if (!process.env.CI) return
+	tunnels = true
+	await Compiler.installSolcVersion('0.4.11')
+	assert.equal(Compiler.isSolcVersionInstalled('0.4.11'), true)
+	assert.equal(requests.length, 3)
 })
 
 test('a blocked optional cache preserves memory builds and retries persistence', (t) => {

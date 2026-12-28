@@ -160,13 +160,13 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
 - `libs/compiler/zig/LinuxSpawn.zig` 197f216bf07245a93045ed9fb26a9d6f96a4ffcb55ad1b307ae272ac515aa379
 - `libs/compiler/zig/Output.zig` 3d981cc30144f660cfb50faa0feaf61cfdedc1923e41889da7c51894354dbb0d
 - `libs/compiler/zig/Process.zig` 4ebd95aeb5f09294d45453b7d896db48e39fde972b16f90954ba93bbe9a359b9
-- `libs/compiler/zig/Project.zig` be185f227c8035c16614080c08f7edd5f0356da47f4c57b8c1d0e9f5b1f131ed
-- `libs/compiler/zig/Solc.zig` 5737dd644024a4de57ac7b14b086cf00b26136a8476f5f9c878ad0f0cd527b44
+- `libs/compiler/zig/Project.zig` 239d7efccba5f07d9dc5dbf60d3e8a489c9be09274a3c990444a05d31d621822
+- `libs/compiler/zig/Solc.zig` 9dc05d7dfb6ce656070f136e71d5bc159384f53280d801f3b39defb5e4f7ead5
 - `libs/compiler/zig/ast/edges.zig` b6a62bb72c793e2da12145e3247f3fffd33fcfdc3910ae159076bc4adfc76180
 - `libs/compiler/zig/ast/stitch.zig` 259ba4e12c9ca6d753560a787a6144c6c453e7939a2da698072a4449684b8b8c
 - `libs/compiler/zig/ast/tree.zig` c10fc8c1d8ecdb1edb4323fc1b1219d2e4b2464e26443b17962102ff46def28d
 - `libs/compiler/zig/example.zig` bc9c5da9eccc0e056023c699a7c16a49920d28718804dc4f97cb6d0c343c9eb6
 - `libs/compiler/zig/integration.zig` f184e27c0b79be0dcc495f4ea7e3e0b992864b83a770da864eb123d73218aedc
-- `libs/compiler/zig/napi.zig` 40b7ba3fd4ab4276ecf071eab1d8de4ae810fe10eec148c999d5ed67d17f9c1d
+- `libs/compiler/zig/napi.zig` 2d1427d7f33f64b93dea12ad94ef842b2b6aceb8e651a41c1490bc0f9cfc320a
 - `libs/compiler/zig/probe.zig` c627bd9c0589123ea32753fcfb55b55e37b97b168174671ee6450d26c5ed12e9
 - `libs/compiler/zig/root.zig` 72a111095df76766d701cfc08a5237db92c2f223d2cf6cabe1c3b3f92b4462d7

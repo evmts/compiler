@@ -772,8 +772,10 @@ fn dependencyPath(self: Project, a: Allocator, search: []const String, allowed: 
     return match;
 }
 
-// A relative name can come from an include path. An absolute one cannot.
-fn sameFile(self: Project, a: Allocator, search: []const String, allowed: []const String, unit: String, absolute: String) !bool {
+// solc must find the same file under the relative name. An include path can
+// hold another file with that name.
+fn isProjectFile(self: Project, a: Allocator, search: []const String, allowed: []const String, unit: String, absolute: String) !bool {
+    if (path.isAbsolute(unit)) return false;
     const lhs = try self.dependencyPath(a, search, allowed, unit) orelse return false;
     return std.mem.eql(u8, lhs, try self.dependencyPath(a, search, allowed, absolute) orelse return false);
 }
@@ -1241,7 +1243,7 @@ pub fn resolveDiskImports(self: Project, a: Allocator, compiler: anytype, source
         // Absolute units already match absolute literals, except on Windows
         // where the units encode the drive.
         if (absolute_graph and path.sep == '/') return settings;
-        return self.aliasLiterals(a, sources, settings, @TypeOf(compiler.*).max_input_bytes);
+        return self.aliasLiterals(a, compiler, sources, settings);
     }
     if (!absolute_graph) {
         // A Windows drive literal can resolve successfully under a second
@@ -1251,22 +1253,26 @@ pub fn resolveDiskImports(self: Project, a: Allocator, compiler: anytype, source
             if (importsDrive(src.content)) break;
         } else return settings;
     }
-    return self.resolveImportEdges(a, compiler, sources, &.{}, settings);
+    return self.resolveImportEdges(a, compiler, sources, settings);
 }
 
 // Without a parsing mode, map absolute literals in the supplied text to
-// their units. solc before 0.6.9 would load them again under a second name
+// their project units. solc before 0.6.9 would load them again under a second name
 // and later releases would not find them. Each rule names its importer and
 // starts from the configured remappings. Literals that already resolve are
 // repeated because a rule for one path also matches longer paths. A literal
 // outside an import adds an unused rule. Drive literals always get their
 // encoded name, which configured rules and other importers also use.
-fn aliasLiterals(self: Project, a: Allocator, sources: []const Input.Source, settings: Input.Settings, limit: usize) !Input.Settings {
+fn aliasLiterals(self: Project, a: Allocator, compiler: anytype, sources: []const Input.Source, settings: Input.Settings) !Input.Settings {
     const rules = try requestedRemappings(a, settings);
+    const absolute_graph = path.isAbsolute(sources[0].path);
+    const opts = try self.resolverOptions(a, compiler.options);
+    const search = try std.mem.concat(a, String, &.{ &.{self.paths.root}, opts.include_paths });
+    const allowed = try std.mem.concat(a, String, &.{ search, opts.allow_paths });
     var units: std.StringHashMapUnmanaged(void) = .empty;
     for (sources) |src| try units.put(a, src.path, {});
     var edges: std.json.ArrayHashMap(String) = .{};
-    var remaining = limit;
+    var remaining: usize = @TypeOf(compiler.*).max_input_bytes;
     var changed = false;
     for (sources) |src| {
         if (std.mem.find(u8, src.content, "import") == null or std.mem.findAny(u8, src.path, ":=") != null) continue;
@@ -1282,7 +1288,7 @@ fn aliasLiterals(self: Project, a: Allocator, sources: []const Input.Source, set
             if (drive) changed = true;
             if (path.isAbsolute(target)) {
                 const unit = if (units.contains(target)) target else try self.sourceName(a, target);
-                if (units.contains(unit)) {
+                if (units.contains(unit) or (!absolute_graph and try self.isProjectFile(a, search, allowed, unit, target))) {
                     target = unit;
                     changed = true;
                 } else if (!drive and std.mem.eql(u8, target, name)) target = literal;
@@ -1319,9 +1325,7 @@ fn canParse(options: Options) bool {
     return version.order(.{ .major = 0, .minor = 7, .patch = 3 }) != .lt;
 }
 
-// `recovered` lists the units that this build had to read for solc, such as
-// files behind a package link.
-fn resolveImportEdges(self: Project, a: Allocator, compiler: anytype, sources: []const Input.Source, recovered: []const Input.Source, settings: Input.Settings) !Input.Settings {
+fn resolveImportEdges(self: Project, a: Allocator, compiler: anytype, sources: []const Input.Source, settings: Input.Settings) !Input.Settings {
     const absolute_graph = path.isAbsolute(sources[0].path);
     if (!canParse(compiler.options)) return settings;
     var arena: std.heap.ArenaAllocator = .init(compiler.allocator);
@@ -1339,8 +1343,6 @@ fn resolveImportEdges(self: Project, a: Allocator, compiler: anytype, sources: [
         if (std.mem.find(u8, src.content, "import") != null) try batch.append(tmp, src);
     }
     if (batch.items.len == 0) return settings;
-    var linked: std.StringHashMapUnmanaged(void) = .empty;
-    for (recovered) |src| try linked.put(tmp, src.path, {});
     const opts = try self.resolverOptions(tmp, compiler.options);
     const search = try std.mem.concat(tmp, String, &.{ &.{self.paths.root}, opts.include_paths });
     const allowed = try std.mem.concat(tmp, String, &.{ search, opts.allow_paths });
@@ -1368,8 +1370,7 @@ fn resolveImportEdges(self: Project, a: Allocator, compiler: anytype, sources: [
                 var resolved = try encodeImport(tmp, node, source.path, name, rules);
                 if (!absolute_graph and path.isAbsolute(resolved)) {
                     const unit_name = try self.sourceName(tmp, resolved);
-                    if ((seen.get(unit_name) orelse false) or
-                        (linked.contains(unit_name) and try self.sameFile(tmp, search, allowed, unit_name, resolved))) resolved = unit_name;
+                    if ((seen.get(unit_name) orelse false) or try self.isProjectFile(tmp, search, allowed, unit_name, resolved)) resolved = unit_name;
                 } else if (absolute_graph and !path.isAbsolute(resolved)) {
                     const local = try portableName(tmp, try resolve(tmp, self.paths.root, resolved));
                     if (seen.get(local) orelse false) {
@@ -1711,15 +1712,13 @@ fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const
         var alias_needed = false;
         {
             errdefer result.deinit();
-            var missing: std.StringHashMapUnmanaged(void) = .empty;
-            for (result.diagnostics) |d| if (recoverableImport(d)) |key| try missing.put(a, key, {});
             for (result.diagnostics) |d| {
                 const key = recoverableImport(d) orelse continue;
                 if (seen.contains(key)) continue;
                 const drive = encoded and drivePath(key);
-                const known = !drive and kind == .files and path.isAbsolute(key) and known: {
+                const known = !drive and kind == .files and path.isAbsolute(key) and !path.isAbsolute(initial[0].path) and known: {
                     const unit = try self.sourceName(a, key);
-                    break :known !path.isAbsolute(unit) and (seen.contains(unit) or missing.contains(unit));
+                    break :known !path.isAbsolute(unit) and (seen.contains(unit) or try self.isProjectFile(a, search, allowed, unit, key));
                 };
                 if (drive or known) {
                     // Remappings and other importers use the unit's own name.
@@ -1750,9 +1749,9 @@ fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const
             // An unscoped prefix rule for T.sol could redirect T.solExtra.sol.
             // Discover every import in the same context before adding aliases.
             if (alias_needed) settings = if (canParse(compiler.options))
-                try self.resolveImportEdges(a, compiler, initial, sources.items[initial.len..], settings)
+                try self.resolveImportEdges(a, compiler, initial, settings)
             else
-                try self.aliasLiterals(a, sources.items, settings, @TypeOf(compiler.*).max_input_bytes);
+                try self.aliasLiterals(a, compiler, sources.items, settings);
             // A build record must replay without filesystem callbacks.
             // Supply the observed dependency graph and compile it again
             // before capturing the input. Never patch a finished record.

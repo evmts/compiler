@@ -137,17 +137,156 @@ const Release = struct {
     }
 };
 
-fn download(a: Allocator, client: *std.http.Client, base: String, name: String, limit: usize) !String {
+/// How to reach the download hosts.
+pub const Network = struct {
+    /// An HTTP proxy, such as `http://user:password@host:3128`.
+    proxy: String = "",
+    /// Hosts to reach without the proxy, in the NO_PROXY format.
+    bypass: String = "",
+    /// PEM root certificates to trust besides the system store. Validate them
+    /// first: the standard library does not check the bounds of their fields.
+    certificates: String = "",
+
+    // A bypass entry names a host and all its subdomains.
+    fn proxied(network: Network, host: String) bool {
+        if (network.proxy.len == 0) return false;
+        var names = std.mem.tokenizeAny(u8, network.bypass, ", ");
+        while (names.next()) |entry| {
+            if (std.mem.eql(u8, entry, "*")) return false;
+            const name = std.mem.trimStart(u8, entry, ".");
+            if (name.len == 0 or !std.ascii.endsWithIgnoreCase(host, name)) continue;
+            if (name.len == host.len or host[host.len - name.len - 1] == '.') return false;
+        }
+        return true;
+    }
+
+    // Minimal container images have no system store.
+    fn trust(network: Network, client: *std.http.Client) !void {
+        const now = Io.Clock.real.now(client.io);
+        const roots = &client.ca_bundle;
+        roots.rescan(client.allocator, client.io, now) catch |err| switch (err) {
+            error.Canceled, error.OutOfMemory => return err,
+            else => {},
+        };
+        const decoder = std.base64.standard.decoderWithIgnore(" \t\r\n");
+        var rest = network.certificates;
+        while (std.mem.cut(u8, rest, "-----BEGIN CERTIFICATE-----")) |found| {
+            const body, rest = std.mem.cut(u8, found[1], "-----END CERTIFICATE-----") orelse break;
+            const start: u32 = @intCast(roots.bytes.items.len);
+            try roots.bytes.ensureUnusedCapacity(client.allocator, body.len);
+            // Skip what the standard library does not support, and trust the rest.
+            roots.bytes.items.len += decoder.decode(roots.bytes.unusedCapacitySlice(), body) catch continue;
+            roots.parseCert(client.allocator, start, now.toSeconds()) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => roots.bytes.items.len = start,
+            };
+        }
+        client.now = now;
+    }
+};
+
+fn download(a: Allocator, client: *std.http.Client, network: Network, base: String, name: String, limit: usize) !String {
     const url = try std.fmt.allocPrint(a, "{s}{s}", .{ base, name });
+    const uri = try std.Uri.parse(url);
     const buf = try a.alloc(u8, limit);
     var writer: Io.Writer = .fixed(buf);
-    const response = try client.fetch(.{
-        .location = .{ .url = url },
-        .response_writer = &writer,
-        .redirect_behavior = .unhandled,
-    });
-    if (response.status != .ok) return error.ReleaseDownloadFailed;
+    const status = if (network.proxied(uri.host.?.percent_encoded))
+        try tunnel(a, client, network.proxy, uri, &writer)
+    else
+        (try client.fetch(.{
+            .location = .{ .url = url },
+            .response_writer = &writer,
+            .redirect_behavior = .unhandled,
+        })).status;
+    if (status != .ok) return error.ReleaseDownloadFailed;
     return writer.buffered();
+}
+
+// std.http.Client keeps the proxy's own protocol inside a tunnel, so it would
+// send an HTTPS request as plain text. Start TLS with the target host here.
+fn tunnel(a: Allocator, client: *std.http.Client, proxy: String, uri: std.Uri, out: *Io.Writer) !std.http.Status {
+    const io = client.io;
+    const Tls = std.crypto.tls.Client;
+    const Head = std.http.Client.Response.Head;
+    const host = uri.host.?.percent_encoded;
+    const via = try std.Uri.parse(if (std.mem.find(u8, proxy, "://") == null) try std.mem.concat(a, u8, &.{ "http://", proxy }) else proxy);
+    if (!std.ascii.eqlIgnoreCase(via.scheme, "http")) return error.UnsupportedProxy;
+    var name: [Io.net.HostName.max_len]u8 = undefined;
+    const stream = try (try Io.net.HostName.fromUri(via, &name)).connect(io, via.port orelse 80, .{ .mode = .stream });
+    defer stream.close(io);
+    var input = stream.reader(io, try a.alloc(u8, 2 * Tls.min_buffer_len));
+    var output = stream.writer(io, try a.alloc(u8, 2 * Tls.min_buffer_len));
+    const plain = &output.interface;
+    try plain.print("CONNECT {s}:443 HTTP/1.1\r\nHost: {s}:443\r\n", .{ host, host });
+    if (via.user != null or via.password != null) {
+        const user = if (via.user) |part| try part.toRawMaybeAlloc(a) else "";
+        const password = if (via.password) |part| try part.toRawMaybeAlloc(a) else "";
+        try plain.print("Proxy-Authorization: Basic {b64}\r\n", .{try std.mem.concat(a, u8, &.{ user, ":", password })});
+    }
+    try plain.writeAll("\r\n");
+    try plain.flush();
+    var response: std.http.Reader = .{ .in = &input.interface, .interface = undefined, .state = .ready, .max_head_len = Tls.min_buffer_len, .side = .response };
+    if ((try Head.parse(try response.receiveHead())).status.class() != .success) return error.ProxyRefusedConnection;
+
+    var entropy: [Tls.Options.entropy_len]u8 = undefined;
+    io.random(&entropy);
+    var tls = try Tls.init(&input.interface, plain, .{
+        .host = .{ .explicit = host },
+        .ca = .{ .bundle = .{ .gpa = client.allocator, .io = io, .lock = &client.ca_bundle_lock, .bundle = &client.ca_bundle } },
+        .read_buffer = try a.alloc(u8, 2 * Tls.min_buffer_len),
+        .write_buffer = try a.alloc(u8, Tls.min_buffer_len),
+        .entropy = &entropy,
+        .realtime_now = client.now.?,
+        // The release checksum detects a truncated download.
+        .allow_truncation_attacks = true,
+    });
+    try tls.writer.print("GET {s} HTTP/1.1\r\nHost: {s}\r\nConnection: close\r\nAccept-Encoding: identity\r\n\r\n", .{ uri.path.percent_encoded, host });
+    try tls.writer.flush();
+    try plain.flush();
+    response = .{ .in = &tls.reader, .interface = undefined, .state = .ready, .max_head_len = Tls.min_buffer_len, .side = .response };
+    const head = try Head.parse(try response.receiveHead());
+    const status = head.status;
+    var transfer: [64]u8 = undefined;
+    _ = try response.bodyReader(&transfer, head.transfer_encoding, head.content_length).streamRemaining(out);
+    return status;
+}
+
+test "a proxy serves every host that its bypass list does not name" {
+    const t = std.testing;
+    const host = "binaries.soliditylang.org";
+    try t.expect(!(Network{}).proxied(host));
+    for ([_]String{ "", "localhost, 10.0.0.0/8", "ang.org", "other.soliditylang.org", "x.binaries.soliditylang.org" }) |bypass| {
+        try t.expect((Network{ .proxy = "http://p", .bypass = bypass }).proxied(host));
+    }
+    for ([_]String{ "*", host, "SolidityLang.org", ".soliditylang.org", "localhost,.org" }) |bypass| {
+        try t.expect(!(Network{ .proxy = "http://p", .bypass = bypass }).proxied(host));
+    }
+}
+
+test "configured root certificates extend the system store" {
+    const t = std.testing;
+    const pem =
+        \\-----BEGIN CERTIFICATE-----
+        \\MIIBfzCCASWgAwIBAgIUabMmgfSGsvBaWt6nKGklZXZHUCAwCgYIKoZIzj0EAwIw
+        \\FDESMBAGA1UEAwwJVGVzdCBSb290MCAXDTI2MTIyODE2MDkyMVoYDzIwODEwOTMw
+        \\MTYwOTIxWjAUMRIwEAYDVQQDDAlUZXN0IFJvb3QwWTATBgcqhkjOPQIBBggqhkjO
+        \\PQMBBwNCAASP5for18qWzshEVmaC/+1vWo/Itf5ms9ZBNH0Z4l52RWSVTLxKlB6s
+        \\taqhpfpX/cEQuaHKNQvP5QEIyM+SlLCpo1MwUTAdBgNVHQ4EFgQUD8CWlRM3EbEU
+        \\v7uHUGUXbLgrIDIwHwYDVR0jBBgwFoAUD8CWlRM3EbEUv7uHUGUXbLgrIDIwDwYD
+        \\VR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNIADBFAiAZhByX2BJvZE3/p48SfmaA
+        \\+ss23DncZknQ0IEPqoGjkQIhANjE2t+LlR0MAf2gfzseiyQ+jhTv8TC0J+EsOTD7
+        \\9OpF
+        \\-----END CERTIFICATE-----
+    ;
+    const subject = "\x31\x12\x30\x10\x06\x03\x55\x04\x03\x0c\x09Test Root";
+    const unreadable = "-----BEGIN CERTIFICATE-----\nMIU=\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n";
+    for ([_]String{ pem[0..100], "# comment\n" ++ pem, pem ++ "\n" ++ pem, unreadable ++ pem }, 0..) |certificates, i| {
+        var client: std.http.Client = .{ .allocator = t.allocator, .io = t.io };
+        defer client.deinit();
+        try (Network{ .certificates = certificates }).trust(&client);
+        try t.expect(client.now != null);
+        try t.expectEqual(i > 0, client.ca_bundle.find(subject) != null);
+    }
 }
 
 fn isArchive(io: Io, file: String) !bool {
@@ -237,6 +376,11 @@ fn installWindowsZip(a: Allocator, io: Io, file: String, bytes: String, expected
 /// release. Use a trusted per-user SVM directory. Existing executable files
 /// are trusted in the same way as explicit compiler paths.
 pub fn install(a: Allocator, io: Io, svm: String, version: String) !void {
+    return installThrough(a, io, svm, version, .{});
+}
+
+/// Install like `install` with explicit network settings.
+pub fn installThrough(a: Allocator, io: Io, svm: String, version: String, network: Network) !void {
     const requested = try releaseVersion(version);
     if (try isInstalled(a, io, svm, requested)) return;
     var arena: std.heap.ArenaAllocator = .init(a);
@@ -244,10 +388,11 @@ pub fn install(a: Allocator, io: Io, svm: String, version: String) !void {
     const scratch = arena.allocator();
     var client: std.http.Client = .{ .allocator = a, .io = io };
     defer client.deinit();
+    try network.trust(&client);
     const base = try platform(requested);
-    const manifest = try download(scratch, &client, base, "list.json", 4 * 1024 * 1024);
+    const manifest = try download(scratch, &client, network, base, "list.json", 4 * 1024 * 1024);
     const release = try Release.resolve(scratch, manifest, requested);
-    const bytes = try download(scratch, &client, base, release.filename, if (builtin.os.tag == .macos) max_binary_bytes else 64 * 1024 * 1024);
+    const bytes = try download(scratch, &client, network, base, release.filename, if (builtin.os.tag == .macos) max_binary_bytes else 64 * 1024 * 1024);
     const file = try executable(scratch, svm, requested);
     if (builtin.os.tag == .windows and std.mem.endsWith(u8, release.filename, ".zip")) {
         try installWindowsZip(scratch, io, file, bytes, release.sha256);

@@ -152,6 +152,7 @@ const Request = struct {
     before: []const String = &.{},
     after: []const String = &.{},
     svm: String = "",
+    network: tevm.Solc.Network = .{},
 };
 
 fn encode(a: Allocator, value: anytype) !String {
@@ -248,7 +249,7 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
     switch (req.op) {
         .installed => return encode(a, try tevm.Solc.isInstalled(a, compiler.io, req.svm, req.target)),
         .install => {
-            try tevm.Solc.install(gpa, compiler.io, req.svm, req.target);
+            try tevm.Solc.installThrough(gpa, compiler.io, req.svm, req.target, req.network);
             return "null";
         },
         .placeholders => {

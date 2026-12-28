@@ -239,7 +239,7 @@ Useful sub-targets:
 
 ## Release Status
 
-The release workflow targets native Node bindings for glibc Linux and macOS on x64 and ARM64, plus Windows x64. Use Node.js 22 or newer. The other development targets in the N-API configuration do not ship in the npm tarball.
+The release workflow targets native Node bindings for glibc Linux and macOS on x64 and ARM64, plus Windows x64. The x64 bindings run on any x86-64 CPU, and the Linux bindings need glibc 2.28 or newer. Use Node.js 22 or newer. The other development targets in the N-API configuration do not ship in the npm tarball.
 
 Build a local checkout with the quick start above. For a release candidate, install the verified `compiler.tgz` in an empty directory and run:
 

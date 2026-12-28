@@ -136,10 +136,15 @@ jobs:
           cp scripts/smoke-release.cjs compiler.tgz "$consumer/"
           (cd "$consumer" && npm init -y && npm install --offline --ignore-scripts --no-audit --no-fund ./compiler.tgz)
           node scripts/check-release.mjs "$consumer"
-          if [[ "${{ matrix.binding }}" == linux-arm64-gnu ]]; then
+          if [[ "${{ matrix.binding }}" != linux-x64-gnu ]]; then
             (cd "$consumer" && node -e "require('@tevm/compiler-rs').Compiler.installSolcVersion('0.8.30').catch(e => { console.error(e); process.exitCode = 1 })")
           fi
-          (cd "$consumer" && node smoke-release.cjs ${{ startsWith(matrix.binding, 'linux-') && '--compile' || '' }})
+          (cd "$consumer" && node smoke-release.cjs --compile)
+          # An instruction that only the build machine supports would crash here.
+          if [[ "${{ matrix.binding }}" == linux-x64-gnu ]]; then
+            sudo apt-get update && sudo apt-get install --yes --no-install-recommends qemu-user
+            (cd "$consumer" && qemu-x86_64 -cpu Nehalem "$(command -v node)" smoke-release.cjs --compile)
+          fi
 
   publish:
     needs: [plan, smoke]

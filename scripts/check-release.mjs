@@ -14,6 +14,11 @@ export function checkPackage(dir, version) {
 		const path = join(dir, 'build', file)
 		const stat = statSync(path)
 		assert.ok(stat.isFile() && stat.size > 0, `Missing or empty ${path}`)
+		// A binding that Zig builds without an explicit target needs the C
+		// library of the build machine. Node.js itself needs glibc 2.28.
+		if (!file.includes('.linux-')) continue
+		const versions = [...readFileSync(path, 'latin1').matchAll(/GLIBC_2\.(\d+)/g)].map((match) => Number(match[1]))
+		assert.ok(Math.max(0, ...versions) <= 28, `${path} needs glibc 2.${Math.max(...versions)}`)
 	}
 }
 

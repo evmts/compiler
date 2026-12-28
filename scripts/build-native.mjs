@@ -12,10 +12,13 @@ if (suffix == null || !['x64', 'arm64'].includes(process.arch) || (process.platf
 	throw new Error('Unsupported native compiler platform ' + process.platform + '-' + process.arch)
 }
 const binary = 'compiler.' + process.platform + '-' + process.arch + suffix + '.node'
-const args = ['build', 'node', '-Doptimize=' + mode]
-// Use Zig's bundled C runtime on Windows. The Node import library is
+// Name the target. Without it, Zig compiles for the CPU and the C library of
+// the build machine, and the binding crashes on an older machine. On Windows,
+// this target also selects Zig's bundled C runtime. The Node import library is
 // generated from the six stable N-API declarations in bindings/node.def.
-if (process.platform === 'win32') args.push('-Dtarget=x86_64-windows-gnu')
+const cpu = { x64: 'x86_64', arm64: 'aarch64' }[process.arch]
+const system = { darwin: 'macos', linux: 'linux-gnu', win32: 'windows-gnu' }[process.platform]
+const args = ['build', 'node', '-Doptimize=' + mode, '-Dtarget=' + cpu + '-' + system]
 execFileSync('zig', args, { cwd: root, stdio: 'inherit' })
 mkdirSync(dest, { recursive: true })
 for (const name of [binary, 'index.js', 'native.cjs', 'install.cjs']) {

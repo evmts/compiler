@@ -314,7 +314,7 @@ relative imports of the same file one identity. Aliases are scoped to the
 importing file. Missing, ambiguous and include-only imports retain solc's
 search behavior. Older compilers have no parsing mode and retain standard
 solc import names. An absolute path literal in their supplied sources still
-maps to the supplied unit for that file. From solc 0.6.9, so does one in a file
+maps to the project unit for that file. From solc 0.6.9, so does one in a file
 that solc first requests during a build.
 Project-relative contexts, library addresses and output selections continue
 to apply to the corresponding local units. On Windows, the disk resolver
@@ -331,8 +331,9 @@ placeholders, storage layouts and AST paths, whereas project builds keep the
 root-relative source unit names there. Text that solc generates (metadata,
 IR, assembly and formatted diagnostics) keeps the root-relative names in both.
 The metadata hash in the bytecode then does not depend on the project's location.
-An absolute import of a supplied project unit resolves to that unit, including
-when a remapping produced the absolute name. Disk builds with relative
+An absolute import of a file in the project resolves to its root-relative unit,
+even if the request does not supply the file or a remapping produced the absolute
+name. A bare name that solc finds on an include path stays a separate unit. Disk builds with relative
 unit names translate project contexts into the same relative coordinates.
 Following Foundry 0.19.5, directory remappings gain trailing slashes,
 while `.sol` filenames match exactly. A context takes precedence over a
@@ -363,3 +364,13 @@ installations, `Solc.resolveExecutable(allocator, io, svm_root, version)`
 also checks the suffixless Windows path used by svm-rs. Both return a
 caller-owned path to pass to `Options.solc`. Retain the path until compiler
 destruction. Builds never perform implicit installs.
+
+`Solc.installThrough` also takes an HTTP proxy, a bypass list and PEM root
+certificates to trust besides the system store. Validate those certificates
+first, because Zig's parser panics on a malformed one. The Node installer reads the
+proxy from `HTTPS_PROXY` or `ALL_PROXY`, and the bypass list from `NO_PROXY`. It
+also accepts the lowercase names, but prefers the uppercase ones. A proxy URL can
+contain a user and password. SOCKS proxies and proxies that need TLS themselves
+are not supported. The Node installer trusts Node's default certificates and
+those in `SSL_CERT_FILE` and `SSL_CERT_DIR`, so it also works in images without
+a system store. It skips malformed certificates.
