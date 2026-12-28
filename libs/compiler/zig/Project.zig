@@ -632,23 +632,25 @@ test "legacy parse-only imports use the importing unit, context and longest pref
     try t.expectEqualStrings("solc/C.sol", try importName(a, node, parent, &mappings));
 }
 
-// Keep the import edges discovered in each parse batch. Output arenas
-// expire between batches, so intern unit names in the request arena.
 /// Names a discovered import like the build does: an absolute import of a
-/// project file becomes that file's own unit.
+/// project file becomes that file's own unit. A supplied file keeps its unit
+/// even if an include path has a file with the same name.
 const UnitNames = struct {
     project: Project,
     absolute_graph: bool,
+    supplied: std.StringHashMapUnmanaged(void),
     search: []const String,
     allowed: []const String,
 
     fn of(self: UnitNames, a: Allocator, key: String) !String {
         if (self.absolute_graph or !path.isAbsolute(key)) return key;
         const unit = try self.project.sourceName(a, key);
-        return if (try self.project.isProjectFile(a, self.search, self.allowed, unit, key)) unit else key;
+        return if (self.supplied.contains(unit) or try self.project.isProjectFile(a, self.search, self.allowed, unit, key)) unit else key;
     }
 };
 
+// Keep the import edges discovered in each parse batch. Output arenas
+// expire between batches, so intern unit names in the request arena.
 const ImportGraph = struct {
     edges: std.StringHashMapUnmanaged(std.ArrayList(String)) = .empty,
     pending: std.ArrayList(String) = .empty,
@@ -838,8 +840,12 @@ fn importedContract(self: Project, a: Allocator, parser: anytype, units: Output,
     const options = if (parser.options.base_path == null) try self.resolverOptions(a, parser.options) else parser.options;
     const search = try std.mem.concat(a, String, &.{ &.{self.paths.root}, options.include_paths });
     const allowed = try std.mem.concat(a, String, &.{ search, options.allow_paths });
-    const names: UnitNames = .{ .project = self, .absolute_graph = path.isAbsolute(files[0]), .search = search, .allowed = allowed };
-    for (files) |file| try graph.edges.put(a, file, .empty);
+    var supplied: std.StringHashMapUnmanaged(void) = .empty;
+    for (files) |file| {
+        try supplied.put(a, file, {});
+        try graph.edges.put(a, file, .empty);
+    }
+    const names: UnitNames = .{ .project = self, .absolute_graph = path.isAbsolute(files[0]), .supplied = supplied, .search = search, .allowed = allowed };
     for (files) |file| {
         if (units.ast(file)) |unit| try graph.collect(a, names, unit, file, parse.remappings orelse &.{});
     }

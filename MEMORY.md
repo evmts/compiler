@@ -160,7 +160,7 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
 - `libs/compiler/zig/LinuxSpawn.zig` 197f216bf07245a93045ed9fb26a9d6f96a4ffcb55ad1b307ae272ac515aa379
 - `libs/compiler/zig/Output.zig` 3d981cc30144f660cfb50faa0feaf61cfdedc1923e41889da7c51894354dbb0d
 - `libs/compiler/zig/Process.zig` db544a1367fdd1c18961c8b89205cb2d98a19c420551fc04fb95e27e661aaab1
-- `libs/compiler/zig/Project.zig` 74a44341d0e28f1d302b95a25cf02be29ae30b7b2a749c6bbc4502ff0c65747a
+- `libs/compiler/zig/Project.zig` c6abbc0441c865f95c7b3c74fa4459e816d99acfc0f88d1341b0f2755d344306
 - `libs/compiler/zig/Solc.zig` 9dc05d7dfb6ce656070f136e71d5bc159384f53280d801f3b39defb5e4f7ead5
 - `libs/compiler/zig/ast/edges.zig` b6a62bb72c793e2da12145e3247f3fffd33fcfdc3910ae159076bc4adfc76180
 - `libs/compiler/zig/ast/stitch.zig` 259ba4e12c9ca6d753560a787a6144c6c453e7939a2da698072a4449684b8b8c

@@ -3141,6 +3141,44 @@ test('a contract selected from a dependency keeps the unit names of its project'
 	}
 })
 
+test('a contract build keeps the unit of a project file that an include path also has', {
+	skip: process.platform === 'win32',
+}, (t) => {
+	for (const [layout, src] of [
+		['fromFoundryRoot', 'src'],
+		['fromHardhatRoot', 'contracts'],
+	]) {
+		const root = workspace(t)
+		for (const dir of [src, 'lib', `vendor/${src}`]) mkdirSync(join(root, dir), { recursive: true })
+		if (layout === 'fromFoundryRoot') writeFileSync(join(root, 'foundry.toml'), '[profile.default]\n')
+		writeFileSync(join(root, src, 'T.sol'), 'contract T { uint public own; }')
+		writeFileSync(join(root, 'vendor', src, 'T.sol'), 'contract T { uint public copy; }')
+		writeFileSync(join(root, 'lib/Dep.sol'), `import "${root}/${src}/T.sol"; contract Dep is T {}`)
+		writeFileSync(
+			join(root, src, 'A.sol'),
+			`import "${root}/${src}/T.sol"; import "../lib/Dep.sol"; contract A is T { Dep d; }`,
+		)
+		for (const solcVersion of ['0.6.12', '0.8.4', '0.8.30']) {
+			const c = Compiler[layout](root, { solcVersion, cacheEnabled: false, includePaths: [join(root, 'vendor')] })
+			const units = (out) => Object.values(out.artifactsJson.sources).map((source) => source.ast.absolutePath)
+			for (const [name, unit] of [
+				['A', `${src}/A.sol`],
+				['Dep', 'lib/Dep.sol'],
+			]) {
+				const out = c.compileContract(name)
+				const label = `${layout} ${solcVersion} ${name}`
+				assert.equal(out.hasCompilerErrors(), false, `${label}: ${JSON.stringify(out.errors)}`)
+				assert.ok(
+					out.artifact.contracts[name].abi.some((item) => item.name === 'own'),
+					label,
+				)
+				for (const each of [unit, `${src}/T.sol`]) assert.ok(units(out).includes(each), `${label}: ${units(out)}`)
+				assert.ok(!units(out).includes(`${root}/${src}/T.sol`), `${label}: ${units(out)}`)
+			}
+		}
+	}
+})
+
 test('project folders and allowed paths can contain a comma', { skip: process.platform === 'win32' }, (t) => {
 	for (const [layout, src, lib] of [
 		['fromFoundryRoot', 'src', 'lib/dep/src'],
