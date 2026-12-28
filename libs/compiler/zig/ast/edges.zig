@@ -91,7 +91,8 @@ pub fn apply(a: Allocator, ids: *tree.Ids, target: Value, selector: String, pars
     try rejectAssembly(block);
     const before = (try tree.list(try body(before_fn), "statements")).items;
     const after = (try tree.list(try body(after_fn), "statements")).items;
-    if (before.len == 0 and after.len == 0) return error.EmptyHooks;
+    // A supplied hook can be blank or hold only comments.
+    if (before.len == 0 and after.len == 0) return;
     // Repeated exit hooks can declare locals. Give each such copy a
     // lexical scope, while entry declarations stay visible to exit hooks.
     var scoped: [1]Value = undefined;

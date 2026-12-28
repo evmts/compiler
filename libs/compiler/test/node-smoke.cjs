@@ -295,6 +295,23 @@ test('exit hooks declaring local variables use a fresh scope at each exit', () =
 	assert.equal(ast.compile().hasCompilerErrors(), false)
 })
 
+test('blank edge hooks leave the function unchanged and missing hooks fail', () => {
+	const ast = () => new Ast().fromSource('contract A { function f() external pure returns(uint) { return 1; } }')
+	const plain = ast().sourceUnit()
+	for (const hooks of [{ after: '' }, { before: ' \n' }, { before: '// none' }, { before: [], after: ['/* none */'] }])
+		assert.deepEqual(ast().injectShadowAtEdges('f()', hooks).sourceUnit(), plain)
+	for (const hooks of [{}, { before: [] }, { before: [''], after: [' ', null] }])
+		assert.throws(() => ast().injectShadowAtEdges('f()', hooks), /requires a `before` and\/or `after` snippet/)
+	// A blank entry beside a real hook has no effect.
+	const hook = 'require(true);'
+	assert.deepEqual(
+		ast()
+			.injectShadowAtEdges('f()', { before: ['', hook, null] })
+			.sourceUnit(),
+		ast().injectShadowAtEdges('f()', { before: hook }).sourceUnit(),
+	)
+})
+
 test('solc 0.8.20 accepts large inputs and never reads missing imports from cwd', {
 	skip: !Compiler.isSolcVersionInstalled('0.8.20'),
 }, (t) => {

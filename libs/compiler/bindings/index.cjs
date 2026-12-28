@@ -619,7 +619,9 @@ class Ast {
 	}
 	injectShadowAtEdges(target, opts) {
 		opts = optionsObject(opts)
-		const list = (value) => (value == null ? [] : Array.isArray(value) ? value : [value])
+		// Blank array entries are not hooks. A blank string is a hook without statements.
+		const list = (value) =>
+			Array.isArray(value) ? value.filter((item) => item != null && !/^\s*$/.test(item)) : value == null ? [] : [value]
 		return this.#edit('edges', { target, before: list(opts.before), after: list(opts.after) }, opts)
 	}
 	exposeInternalVariables(opts) {
