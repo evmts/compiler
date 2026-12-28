@@ -27,6 +27,8 @@ pub const Options = struct {
     /// Supplying a root enables filesystem imports and bypasses memoization.
     base_path: ?String = null,
     include_paths: []const String = &.{},
+    /// solc cannot receive a path that contains a comma, so it rejects imports
+    /// from there. Project builds supply those files themselves.
     allow_paths: []const String = &.{},
 
     pub fn supportsIncludePaths(self: Options) bool {
@@ -66,11 +68,16 @@ pub fn run(
             if (options.supportsIncludePaths()) {
                 for (options.include_paths) |inc| try args.appendSlice(allocator, &.{ "--include-path", inc });
             }
-            if (options.allow_paths.len != 0) {
-                for (options.allow_paths) |item| {
-                    if (item.len == 0 or std.mem.findScalar(u8, item, ',') != null) return error.InvalidPath;
-                }
-                allowed = try std.mem.join(allocator, ",", options.allow_paths);
+            // solc splits this list at every comma, so it cannot name a path
+            // that contains one. Projects supply the files solc then rejects.
+            var listed: std.ArrayList(String) = .empty;
+            defer listed.deinit(allocator);
+            for (options.allow_paths) |item| {
+                if (item.len == 0) return error.InvalidPath;
+                if (std.mem.findScalar(u8, item, ',') == null) try listed.append(allocator, item);
+            }
+            if (listed.items.len != 0) {
+                allowed = try std.mem.join(allocator, ",", listed.items);
                 try args.appendSlice(allocator, &.{ "--allow-paths", allowed.? });
             }
         } else {

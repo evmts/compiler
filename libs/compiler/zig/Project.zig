@@ -634,16 +634,32 @@ test "legacy parse-only imports use the importing unit, context and longest pref
 
 // Keep the import edges discovered in each parse batch. Output arenas
 // expire between batches, so intern unit names in the request arena.
+/// Names a discovered import like the build does: an absolute import of a
+/// project file becomes that file's own unit.
+const UnitNames = struct {
+    project: Project,
+    absolute_graph: bool,
+    search: []const String,
+    allowed: []const String,
+
+    fn of(self: UnitNames, a: Allocator, key: String) !String {
+        if (self.absolute_graph or !path.isAbsolute(key)) return key;
+        const unit = try self.project.sourceName(a, key);
+        return if (try self.project.isProjectFile(a, self.search, self.allowed, unit, key)) unit else key;
+    }
+};
+
 const ImportGraph = struct {
     edges: std.StringHashMapUnmanaged(std.ArrayList(String)) = .empty,
     pending: std.ArrayList(String) = .empty,
 
-    fn collect(self: *ImportGraph, a: Allocator, unit: std.json.Value, parent: String, mappings: []const String) !void {
+    fn collect(self: *ImportGraph, a: Allocator, names: UnitNames, unit: std.json.Value, parent: String, mappings: []const String) !void {
         var children: std.ArrayList(String) = .empty;
         for ((try tree.list(unit, "nodes")).items) |node| {
             if (!tree.is(node, "ImportDirective")) continue;
-            const key = try encodeImport(a, node, parent, try importName(a, node, parent, mappings), mappings);
-            if (key.len == 0) continue;
+            const import = try encodeImport(a, node, parent, try importName(a, node, parent, mappings), mappings);
+            if (import.len == 0) continue;
+            const key = try names.of(a, import);
             const slot = try self.edges.getOrPut(a, key);
             if (!slot.found_existing) {
                 slot.key_ptr.* = try a.dupe(u8, key);
@@ -819,14 +835,16 @@ fn parseBatch(a: Allocator, parser: anytype, batch: *std.ArrayList(Input.Source)
 
 fn importedContract(self: Project, a: Allocator, parser: anytype, units: Output, files: []const String, name: String, parse: Input.Settings, selected: ?String, excluded: *bool, graph: *ImportGraph) !?Dependency {
     const pending = &graph.pending;
+    const options = if (parser.options.base_path == null) try self.resolverOptions(a, parser.options) else parser.options;
+    const search = try std.mem.concat(a, String, &.{ &.{self.paths.root}, options.include_paths });
+    const allowed = try std.mem.concat(a, String, &.{ search, options.allow_paths });
+    const names: UnitNames = .{ .project = self, .absolute_graph = path.isAbsolute(files[0]), .search = search, .allowed = allowed };
     for (files) |file| try graph.edges.put(a, file, .empty);
     for (files) |file| {
-        if (units.ast(file)) |unit| try graph.collect(a, unit, file, parse.remappings orelse &.{});
+        if (units.ast(file)) |unit| try graph.collect(a, names, unit, file, parse.remappings orelse &.{});
     }
     if (pending.items.len == 0) return null;
-    if (parser.options.base_path == null) parser.options = try self.resolverOptions(a, parser.options);
-    const search = try std.mem.concat(a, String, &.{ &.{self.paths.root}, parser.options.include_paths });
-    const allowed = try std.mem.concat(a, String, &.{ search, parser.options.allow_paths });
+    parser.options = options;
     var remaining: usize = @TypeOf(parser.*).max_input_bytes;
     var match: ?Dependency = null;
     var physical: std.StringHashMapUnmanaged(String) = .empty;
@@ -846,7 +864,7 @@ fn importedContract(self: Project, a: Allocator, parser: anytype, units: Output,
         defer parsed.deinit();
         for (batch.items) |source| {
             const unit = parsed.ast(source.path) orelse continue;
-            try graph.collect(a, unit, source.path, parse.remappings orelse &.{});
+            try graph.collect(a, names, unit, source.path, parse.remappings orelse &.{});
             _ = tree.contract(unit, name) catch |err| switch (err) {
                 error.ContractNotFound => continue,
                 else => return err,
@@ -1236,14 +1254,13 @@ fn absoluteRemappings(self: Project, a: Allocator, settings: Input.Settings) !In
 // include-path file. Ask solc for the actual import edges instead. Only
 // qualify a bare name when the supplied inventory or the project root
 // resolves it. An include-only or ambiguous name stays with solc.
-pub fn resolveDiskImports(self: Project, a: Allocator, compiler: anytype, sources: []const Input.Source, settings: Input.Settings) !Input.Settings {
+pub fn resolveDiskImports(self: Project, a: Allocator, compiler: anytype, sources: []const Input.Source, absolute_graph: bool, settings: Input.Settings) !Input.Settings {
     if (sources.len == 0) return settings;
-    const absolute_graph = path.isAbsolute(sources[0].path);
     if (!canParse(compiler.options)) {
         // Absolute units already match absolute literals, except on Windows
         // where the units encode the drive.
         if (absolute_graph and path.sep == '/') return settings;
-        return self.aliasLiterals(a, compiler, sources, settings);
+        return self.aliasLiterals(a, compiler, sources, absolute_graph, settings);
     }
     if (!absolute_graph) {
         // A Windows drive literal can resolve successfully under a second
@@ -1253,7 +1270,7 @@ pub fn resolveDiskImports(self: Project, a: Allocator, compiler: anytype, source
             if (importsDrive(src.content)) break;
         } else return settings;
     }
-    return self.resolveImportEdges(a, compiler, sources, settings);
+    return self.resolveImportEdges(a, compiler, sources, absolute_graph, settings);
 }
 
 // Without a parsing mode, map absolute literals in the supplied text to
@@ -1263,9 +1280,8 @@ pub fn resolveDiskImports(self: Project, a: Allocator, compiler: anytype, source
 // repeated because a rule for one path also matches longer paths. A literal
 // outside an import adds an unused rule. Drive literals always get their
 // encoded name, which configured rules and other importers also use.
-fn aliasLiterals(self: Project, a: Allocator, compiler: anytype, sources: []const Input.Source, settings: Input.Settings) !Input.Settings {
+fn aliasLiterals(self: Project, a: Allocator, compiler: anytype, sources: []const Input.Source, absolute_graph: bool, settings: Input.Settings) !Input.Settings {
     const rules = try requestedRemappings(a, settings);
-    const absolute_graph = path.isAbsolute(sources[0].path);
     const opts = try self.resolverOptions(a, compiler.options);
     const search = try std.mem.concat(a, String, &.{ &.{self.paths.root}, opts.include_paths });
     const allowed = try std.mem.concat(a, String, &.{ search, opts.allow_paths });
@@ -1325,8 +1341,7 @@ fn canParse(options: Options) bool {
     return version.order(.{ .major = 0, .minor = 7, .patch = 3 }) != .lt;
 }
 
-fn resolveImportEdges(self: Project, a: Allocator, compiler: anytype, sources: []const Input.Source, settings: Input.Settings) !Input.Settings {
-    const absolute_graph = path.isAbsolute(sources[0].path);
+fn resolveImportEdges(self: Project, a: Allocator, compiler: anytype, sources: []const Input.Source, absolute_graph: bool, settings: Input.Settings) !Input.Settings {
     if (!canParse(compiler.options)) return settings;
     var arena: std.heap.ArenaAllocator = .init(compiler.allocator);
     defer arena.deinit();
@@ -1674,7 +1689,7 @@ fn recoverableImport(d: Output.Diagnostic) ?String {
     return null;
 }
 
-fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const Input.Source, requested: Input.Settings, kind: SourceKind) !Graph {
+fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const Input.Source, absolute_graph: bool, requested: Input.Settings, kind: SourceKind) !Graph {
     var settings = requested;
     var result = try compiler.compileSources(.solidity, initial, settings);
     for (result.diagnostics) |d| {
@@ -1716,7 +1731,7 @@ fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const
                 const key = recoverableImport(d) orelse continue;
                 if (seen.contains(key)) continue;
                 const drive = encoded and drivePath(key);
-                const known = !drive and kind == .files and path.isAbsolute(key) and !path.isAbsolute(initial[0].path) and known: {
+                const known = !drive and kind == .files and path.isAbsolute(key) and !absolute_graph and known: {
                     const unit = try self.sourceName(a, key);
                     break :known !path.isAbsolute(unit) and (seen.contains(unit) or try self.isProjectFile(a, search, allowed, unit, key));
                 };
@@ -1749,9 +1764,9 @@ fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const
             // An unscoped prefix rule for T.sol could redirect T.solExtra.sol.
             // Discover every import in the same context before adding aliases.
             if (alias_needed) settings = if (canParse(compiler.options))
-                try self.resolveImportEdges(a, compiler, initial, settings)
+                try self.resolveImportEdges(a, compiler, initial, absolute_graph, settings)
             else
-                try self.aliasLiterals(a, compiler, sources.items, settings);
+                try self.aliasLiterals(a, compiler, sources.items, absolute_graph, settings);
             // A build record must replay without filesystem callbacks.
             // Supply the observed dependency graph and compile it again
             // before capturing the input. Never patch a finished record.
@@ -1773,8 +1788,8 @@ fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const
 
 /// Use the active project's resolver. Retry settings at most once if
 /// the graph contains a missing alias. Only the final output is published.
-pub fn compileResolved(self: Project, a: Allocator, compiler: anytype, units: []const Input.Source, requested: Input.Settings, sent: Input.Settings, kind: SourceKind) !Output {
-    const graph = try self.compileGraph(a, compiler, units, sent, kind);
+pub fn compileResolved(self: Project, a: Allocator, compiler: anytype, units: []const Input.Source, absolute_graph: bool, requested: Input.Settings, sent: Input.Settings, kind: SourceKind) !Output {
+    const graph = try self.compileGraph(a, compiler, units, absolute_graph, sent, kind);
     var result = graph.output;
     const retry = self.importedSettings(a, compiler.options, units, requested, graph.settings, result, kind) catch |err| {
         result.deinit();
@@ -1816,7 +1831,7 @@ fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings,
     const inspect = absolute_graph or path.sep != '/' or !canParse(compiler.options);
     const disk_sources: ?[]const Input.Source = if (inspect) try readUnits(scratch.allocator(), compiler, root, names) else null;
     const rules = if (absolute_graph) try self.absoluteRemappings(scratch.allocator(), requested) else try self.relativeRemappings(scratch.allocator(), requested);
-    const defaults = if (disk_sources) |initial| try self.resolveDiskImports(scratch.allocator(), compiler, initial, rules) else rules;
+    const defaults = if (disk_sources) |initial| try self.resolveDiskImports(scratch.allocator(), compiler, initial, absolute_graph, rules) else rules;
     var selection = if (target) |name| try self.selectFiles(scratch.allocator(), compiler, root, names, name, defaults) else Selection{ .files = names };
     // Imported targets can have a bare unit name and no inventory of
     // their own, but their imports still use the parent graph's rules.
@@ -1828,11 +1843,11 @@ fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings,
         defer resolver.deinit();
         const inventory = try readUnits(scratch.allocator(), compiler, root, selection.files);
         const closure = try std.mem.concat(scratch.allocator(), Input.Source, &.{ &.{dep.source}, inventory });
-        return withSelection(try self.compileResolved(scratch.allocator(), &resolver, closure, defaults, settings, .files), selection.entry);
+        return withSelection(try self.compileResolved(scratch.allocator(), &resolver, closure, absolute_graph, defaults, settings, .files), selection.entry);
     }
     const selected = selection.files;
     const units = if (disk_sources != null and target == null) disk_sources.? else try readUnits(scratch.allocator(), compiler, root, selected);
-    if (compiler.options.base_path != null) return withSelection(try self.compileResolved(scratch.allocator(), compiler, units, defaults, settings, .files), selection.entry);
+    if (compiler.options.base_path != null) return withSelection(try self.compileResolved(scratch.allocator(), compiler, units, absolute_graph, defaults, settings, .files), selection.entry);
     var result = try compiler.compileSources(.solidity, units, settings);
     // A project can import a library outside the enumerated source tree.
     // Let solc resolve that import under the explicit project root. A disk
@@ -1843,7 +1858,7 @@ fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings,
         const options = try self.resolverOptions(scratch.allocator(), compiler.options);
         var resolver = @TypeOf(compiler.*).init(a, compiler.io, options);
         defer resolver.deinit();
-        return withSelection(try self.compileResolved(scratch.allocator(), &resolver, units, defaults, settings, .files), selection.entry);
+        return withSelection(try self.compileResolved(scratch.allocator(), &resolver, units, absolute_graph, defaults, settings, .files), selection.entry);
     }
     return withSelection(result, selection.entry);
 }

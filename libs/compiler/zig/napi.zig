@@ -13,38 +13,64 @@ const Value = *opaque {};
 const Info = *opaque {};
 const Callback = *const fn (Env, Info) callconv(.c) ?Value;
 const Finalizer = *const fn (Env, ?*anyopaque, ?*anyopaque) callconv(.c) void;
-extern fn napi_get_cb_info(Env, Info, *usize, [*]?Value, ?*Value, *?*anyopaque) c_int;
-extern fn napi_get_value_string_utf8(Env, Value, ?[*]u8, usize, *usize) c_int;
-extern fn napi_create_string_utf8(Env, [*]const u8, usize, *Value) c_int;
-extern fn napi_throw_error(Env, ?[*:0]const u8, [*:0]const u8) c_int;
-extern fn napi_create_function(Env, [*:0]const u8, usize, Callback, ?*anyopaque, *Value) c_int;
-extern fn napi_add_finalizer(Env, Value, ?*anyopaque, Finalizer, ?*anyopaque, ?*anyopaque) c_int;
+
+const Api = struct {
+    napi_get_cb_info: *const fn (Env, Info, *usize, [*]?Value, ?*Value, *?*anyopaque) callconv(.c) c_int,
+    napi_get_value_string_utf8: *const fn (Env, Value, ?[*]u8, usize, *usize) callconv(.c) c_int,
+    napi_create_string_utf8: *const fn (Env, [*]const u8, usize, *Value) callconv(.c) c_int,
+    napi_throw_error: *const fn (Env, ?[*:0]const u8, [*:0]const u8) callconv(.c) c_int,
+    napi_create_function: *const fn (Env, [*:0]const u8, usize, Callback, ?*anyopaque, *Value) callconv(.c) c_int,
+    napi_add_finalizer: *const fn (Env, Value, ?*anyopaque, Finalizer, ?*anyopaque, ?*anyopaque) callconv(.c) c_int,
+
+    // The program that loads the binding provides these functions.
+    fn linked() Api {
+        var result: Api = undefined;
+        inline for (@typeInfo(Api).@"struct".field_names, @typeInfo(Api).@"struct".field_types) |name, T| {
+            @field(result, name) = @extern(T, .{ .name = name });
+        }
+        return result;
+    }
+
+    // A Windows import names one executable, but Bun and Electron are not
+    // node.exe. Ask the running program instead.
+    fn load(result: *Api) !void {
+        const kernel32 = struct {
+            extern "kernel32" fn GetModuleHandleW(name: ?[*:0]const u16) callconv(.winapi) ?*anyopaque;
+            extern "kernel32" fn GetProcAddress(module: *anyopaque, name: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
+        };
+        const program = kernel32.GetModuleHandleW(null) orelse return error.NodeApiUnavailable;
+        inline for (@typeInfo(Api).@"struct".field_names) |name| {
+            @field(result, name) = @ptrCast(@alignCast(kernel32.GetProcAddress(program, name) orelse return error.NodeApiUnavailable));
+        }
+    }
+};
+var api: Api = if (builtin.os.tag == .windows) undefined else Api.linked();
 
 fn check(status: c_int) !void {
     if (status != 0) return error.NodeApiFailed;
 }
 
 fn fail(env: Env, err: anyerror) ?Value {
-    _ = napi_throw_error(env, @errorName(err), @errorName(err));
+    _ = api.napi_throw_error(env, @errorName(err), @errorName(err));
     return null;
 }
 
 fn string(env: Env, bytes: String) !Value {
     var result: Value = undefined;
-    try check(napi_create_string_utf8(env, bytes.ptr, bytes.len, &result));
+    try check(api.napi_create_string_utf8(env, bytes.ptr, bytes.len, &result));
     return result;
 }
 
 fn arg(env: Env, info: Info, a: Allocator, data: *?*anyopaque) !String {
     var argc: usize = 1;
     var argv: [1]?Value = .{null};
-    try check(napi_get_cb_info(env, info, &argc, &argv, null, data));
+    try check(api.napi_get_cb_info(env, info, &argc, &argv, null, data));
     const input = argv[0] orelse return error.MissingArgument;
     var len: usize = 0;
-    try check(napi_get_value_string_utf8(env, input, null, 0, &len));
+    try check(api.napi_get_value_string_utf8(env, input, null, 0, &len));
     if (len > 128 * 1024 * 1024) return error.InputTooLarge;
     const buf = try a.alloc(u8, len + 1);
-    try check(napi_get_value_string_utf8(env, input, buf.ptr, buf.len, &len));
+    try check(api.napi_get_value_string_utf8(env, input, buf.ptr, buf.len, &len));
     return buf[0..len];
 }
 
@@ -117,8 +143,8 @@ const Session = struct {
             if (options.svm) |dir| session.compiler.options.solc = try tevm.Solc.resolveExecutable(a, io, dir, release);
         }
         var invoke: Value = undefined;
-        try check(napi_create_function(env, "invoke", 6, call, session, &invoke));
-        try check(napi_add_finalizer(env, invoke, session, finalize, null, null));
+        try check(api.napi_create_function(env, "invoke", 6, call, session, &invoke));
+        try check(api.napi_add_finalizer(env, invoke, session, finalize, null, null));
         return invoke;
     }
 
@@ -213,9 +239,10 @@ fn loadFiles(a: Allocator, io: std.Io, req: Request, language: *tevm.Language, p
 
 fn compileInputs(s: *Session, a: Allocator, language: tevm.Language, sources: []const tevm.Source, supplied: tevm.Settings, kind: tevm.Project.SourceKind, token: ?u32) !?tevm.Output {
     const compiler = &s.compiler;
+    const absolute = sources.len != 0 and std.fs.path.isAbsolute(sources[0].path);
     const settings = if (language == .solidity and s.project != null and s.project.?.layout != .synthetic)
         switch (kind) {
-            .files => try s.project.?.resolveDiskImports(a, compiler, sources, try s.project.?.diskSettings(a, supplied, sources)),
+            .files => try s.project.?.resolveDiskImports(a, compiler, sources, absolute, try s.project.?.diskSettings(a, supplied, sources)),
             .inline_source => try s.project.?.fileSettings(a, supplied),
             .virtual => supplied,
         }
@@ -224,7 +251,7 @@ fn compileInputs(s: *Session, a: Allocator, language: tevm.Language, sources: []
     else
         supplied;
     if (language == .solidity and s.project != null and compiler.options.base_path != null)
-        return try s.project.?.compileResolved(a, compiler, sources, supplied, settings, kind);
+        return try s.project.?.compileResolved(a, compiler, sources, absolute, supplied, settings, kind);
     var result = (compiler.compileWithMemo(language, sources, settings, token) catch |err| {
         if (err == error.FileNotFound and language == .vyper) return error.VyperNotFound;
         return err;
@@ -237,7 +264,7 @@ fn compileInputs(s: *Session, a: Allocator, language: tevm.Language, sources: []
         const options = try project.resolverOptions(a, compiler.options);
         var resolver = tevm.Compiler(.{}).init(gpa, compiler.io, options);
         defer resolver.deinit();
-        return try project.compileResolved(a, &resolver, sources, supplied, settings, kind);
+        return try project.compileResolved(a, &resolver, sources, absolute, supplied, settings, kind);
     }
     return result;
 }
@@ -387,7 +414,7 @@ fn invokeRequest(env: Env, info: Info) !?Value {
     const bytes_out = dispatch(s, a, req) catch |err| {
         if (err == error.VyperNotFound) {
             const message = try std.fmt.allocPrintSentinel(a, "Failed to initialise Vyper compiler at {s}: file not found. Ensure `vyper` is installed and available on your PATH.", .{s.compiler.options.vyper}, 0);
-            _ = napi_throw_error(env, "FileNotFound", message.ptr);
+            _ = api.napi_throw_error(env, "FileNotFound", message.ptr);
             return null;
         }
         // File and source maps infer their language independently from
@@ -396,14 +423,14 @@ fn invokeRequest(env: Env, info: Info) !?Value {
             const version = s.init_options.version.?;
             if (!try tevm.Solc.isInstalled(a, s.compiler.io, s.init_options.svm.?, version)) {
                 const message = try std.fmt.allocPrintSentinel(a, "Solc {s} is not installed. Call installSolcVersion first.", .{version}, 0);
-                _ = napi_throw_error(env, "FileNotFound", message.ptr);
+                _ = api.napi_throw_error(env, "FileNotFound", message.ptr);
                 return null;
             }
         }
         const detail = std.mem.trim(u8, failure.written(), " \t\r\n");
         if (err != error.CompilerProcessFailed or detail.len == 0) return err;
         const message = try std.fmt.allocPrintSentinel(a, "Compiler process failed: {s}", .{detail[0..@min(4096, detail.len)]}, 0);
-        _ = napi_throw_error(env, @errorName(err), message.ptr);
+        _ = api.napi_throw_error(env, @errorName(err), message.ptr);
         return null;
     };
     return try string(env, bytes_out);
@@ -418,7 +445,8 @@ fn create(env: Env, info: Info) callconv(.c) ?Value {
 }
 
 export fn napi_register_module_v1(env: Env, _: Value) ?Value {
+    if (builtin.os.tag == .windows) api.load() catch return null;
     var factory: Value = undefined;
-    check(napi_create_function(env, "create", 6, create, null, &factory)) catch |err| return fail(env, err);
+    check(api.napi_create_function(env, "create", 6, create, null, &factory)) catch |err| return fail(env, err);
     return factory;
 }

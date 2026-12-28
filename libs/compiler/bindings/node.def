@@ -1,8 +1,0 @@
-LIBRARY node.exe
-EXPORTS
-napi_get_cb_info
-napi_get_value_string_utf8
-napi_create_string_utf8
-napi_throw_error
-napi_create_function
-napi_add_finalizer

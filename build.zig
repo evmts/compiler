@@ -60,12 +60,6 @@ pub fn build(b: *std.Build) void {
         binding.root_module.addImport("spawn_h", spawn.createModule());
     }
     binding.linker_allow_shlib_undefined = true;
-    if (target.result.os.tag == .windows and target.result.cpu.arch == .x86_64) {
-        const dlltool = b.addSystemCommand(&.{ "zig", "dlltool", "-m", "i386:x86-64", "-d" });
-        dlltool.addFileArg(b.path("libs/compiler/bindings/node.def"));
-        dlltool.addArg("-l");
-        binding.root_module.addObjectFile(dlltool.addOutputFileArg("node.lib"));
-    }
     const machine = if (target.result.cpu.arch == .aarch64) "arm64" else "x64";
     const platform = switch (target.result.os.tag) {
         .macos => b.fmt("darwin-{s}", .{machine}),

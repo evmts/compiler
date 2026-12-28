@@ -3101,6 +3101,78 @@ test('solc 0.4.11 compiles a contract selected by name', {
 	}
 })
 
+test('a contract selected from a dependency keeps the unit names of its project', {
+	skip: process.platform === 'win32',
+}, (t) => {
+	for (const [layout, src] of [
+		['fromFoundryRoot', 'src'],
+		['fromHardhatRoot', 'contracts'],
+	]) {
+		const base = workspace(t)
+		const root = join(base, 'app')
+		const external = join(base, 'external')
+		for (const dir of [join(root, src), join(root, 'lib'), external]) mkdirSync(dir, { recursive: true })
+		if (layout === 'fromFoundryRoot') writeFileSync(join(root, 'foundry.toml'), '[profile.default]\n')
+		// Each dependency reaches one project file by two names.
+		const helper = `import "${root}/${src}/Helper.sol"; import "${src}/Helper.sol";`
+		writeFileSync(join(root, src, 'Helper.sol'), 'contract Helper {}')
+		writeFileSync(join(root, 'lib/Dep.sol'), `import "../${src}/Helper.sol"; ${helper} contract Dep is Helper {}`)
+		writeFileSync(join(external, 'Ext.sol'), `${helper} contract Ext is Helper {}`)
+		writeFileSync(
+			join(root, src, 'A.sol'),
+			`import "${root}/lib/Dep.sol"; import "${external}/Ext.sol"; contract A { Dep d; Ext e; }`,
+		)
+		for (const solcVersion of ['0.6.12', '0.8.4', '0.8.30']) {
+			const c = Compiler[layout](root, { solcVersion, cacheEnabled: false, allowPaths: [external] })
+			const units = (out) => Object.values(out.artifactsJson.sources).map((source) => source.ast.absolutePath)
+			const project = units(c.compileProject())
+			for (const [name, unit] of [
+				['Dep', 'lib/Dep.sol'],
+				['Ext', join(external, 'Ext.sol')],
+			]) {
+				const out = c.compileContract(name)
+				const label = `${layout} ${solcVersion} ${name}`
+				assert.equal(out.hasCompilerErrors(), false, `${label}: ${JSON.stringify(out.errors)}`)
+				assert.ok(out.artifact.contracts[name], label)
+				for (const each of [unit, `${src}/Helper.sol`]) assert.ok(units(out).includes(each), `${label}: ${units(out)}`)
+				for (const each of units(out)) assert.ok(project.includes(each), `${label}: ${each} is not in ${project}`)
+			}
+		}
+	}
+})
+
+test('project folders and allowed paths can contain a comma', { skip: process.platform === 'win32' }, (t) => {
+	for (const [layout, src, lib] of [
+		['fromFoundryRoot', 'src', 'lib/dep/src'],
+		['fromHardhatRoot', 'contracts', 'node_modules/dep'],
+	]) {
+		const base = join(workspace(t), 'Acme, Inc')
+		const root = join(base, 'app')
+		const shared = join(base, 'shared')
+		for (const dir of [join(root, src), join(root, lib), shared]) mkdirSync(dir, { recursive: true })
+		if (layout === 'fromFoundryRoot') writeFileSync(join(root, 'foundry.toml'), '[profile.default]\n')
+		writeFileSync(join(root, lib, 'D.sol'), 'import "./E.sol"; contract D is E {}')
+		writeFileSync(join(root, lib, 'E.sol'), 'contract E {}')
+		writeFileSync(join(shared, 'S.sol'), 'contract S {}')
+		writeFileSync(join(root, src, 'A.sol'), `import "dep/D.sol"; import "${shared}/S.sol"; contract A is D, S {}`)
+		for (const solcVersion of ['0.4.26', '0.6.8', '0.6.12', '0.8.7', '0.8.30']) {
+			const c = Compiler[layout](root, { solcVersion, cacheEnabled: false, allowPaths: [shared] })
+			const file = join(root, src, 'A.sol')
+			for (const [name, out] of [
+				['project', c.compileProject()],
+				['files', c.compileFiles([file])],
+				['contract', c.compileContract('A')],
+				['source', c.compileSource('import "dep/D.sol"; contract A is D {}')],
+			]) {
+				const errors = (out.errors ?? []).filter((error) => error.severity === 'error').map((error) => error.message)
+				assert.deepEqual(errors, [], `${layout} ${solcVersion} ${name}`)
+				const artifacts = name === 'project' || name === 'files' ? [out.artifacts[file]] : [out.artifact]
+				assert.ok(artifacts[0].contracts.A.creationBytecode.hex, `${layout} ${solcVersion} ${name}`)
+			}
+		}
+	}
+})
+
 test('solc installs download through the configured proxy', async (t) => {
 	const requests = []
 	let tunnels = false
@@ -3128,6 +3200,7 @@ test('solc installs download through the configured proxy', async (t) => {
 		'NO_PROXY',
 		'no_proxy',
 		'SSL_CERT_FILE',
+		'SSL_CERT_DIR',
 		'HOME',
 		'USERPROFILE',
 	]) {
@@ -3141,8 +3214,9 @@ test('solc installs download through the configured proxy', async (t) => {
 	t.after(() => proxy.close())
 	process.env.HOME = process.env.USERPROFILE = home
 	process.env.https_proxy = `http://user:p%40ss@127.0.0.1:${proxy.address().port}`
-	// A malformed certificate must neither stop the process nor fail the install.
-	process.env.SSL_CERT_FILE = join(home, 'roots.pem')
+	// A malformed certificate or a wrong path must neither stop the process nor
+	// fail the install.
+	process.env.SSL_CERT_FILE = process.env.SSL_CERT_DIR = join(home, 'roots.pem')
 	writeFileSync(process.env.SSL_CERT_FILE, '-----BEGIN CERTIFICATE-----\nMAA=\n-----END CERTIFICATE-----\n')
 	await assert.rejects(Compiler.installSolcVersion('0.4.11'), /ProxyRefusedConnection/)
 	assert.equal(requests.length, 1)

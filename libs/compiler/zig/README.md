@@ -301,8 +301,9 @@ Per-call settings take precedence over project defaults. An explicit
 project version must match the executable. If a source import is missing
 from the enumerated graph, the project resolves it through solc with
 project-specific base, library and allowed paths. This also applies to
-inline Solidity on the Foundry and Hardhat Node compilers. Search paths
-are deduplicated after canonicalization. If explicitly supplied disk files
+inline Solidity on the Foundry and Hardhat Node compilers. solc cannot receive
+an allowed path that contains a comma, so the project supplies the imported
+files from such a path itself. Search paths are deduplicated after canonicalization. If explicitly supplied disk files
 span projects, the Node binding keeps all their canonical names absolute.
 The same applies to project inventories with external sources and disk
 requests with absolute import prefixes. The resolver also keeps absolute names

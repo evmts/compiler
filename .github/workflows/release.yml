@@ -124,6 +124,9 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '26.15.1'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
       - uses: actions/download-artifact@v5
         with:
           name: compiler
@@ -140,6 +143,7 @@ jobs:
             (cd "$consumer" && node -e "require('@tevm/compiler-rs').Compiler.installSolcVersion('0.8.30').catch(e => { console.error(e); process.exitCode = 1 })")
           fi
           (cd "$consumer" && node smoke-release.cjs --compile)
+          (cd "$consumer" && bun smoke-release.cjs --compile)
           # An instruction that only the build machine supports would crash here.
           if [[ "${{ matrix.binding }}" == linux-x64-gnu ]]; then
             sudo apt-get update && sudo apt-get install --yes --no-install-recommends qemu-user

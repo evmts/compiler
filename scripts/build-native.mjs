@@ -14,8 +14,7 @@ if (suffix == null || !['x64', 'arm64'].includes(process.arch) || (process.platf
 const binary = 'compiler.' + process.platform + '-' + process.arch + suffix + '.node'
 // Name the target. Without it, Zig compiles for the CPU and the C library of
 // the build machine, and the binding crashes on an older machine. On Windows,
-// this target also selects Zig's bundled C runtime. The Node import library is
-// generated from the six stable N-API declarations in bindings/node.def.
+// this target also selects Zig's bundled C runtime.
 const cpu = { x64: 'x86_64', arm64: 'aarch64' }[process.arch]
 const system = { darwin: 'macos', linux: 'linux-gnu', win32: 'windows-gnu' }[process.platform]
 const args = ['build', 'node', '-Doptimize=' + mode, '-Dtarget=' + cpu + '-' + system]
