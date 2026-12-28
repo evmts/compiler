@@ -8,19 +8,24 @@ function percentile(sorted, p) {
 }
 
 export function register(name, warmupRuns, sampleRuns, fn, verify, now = () => performance.now()) {
+	assert(Number.isSafeInteger(warmupRuns) && warmupRuns >= 0, `${name}: invalid warmup count`)
+	assert(Number.isSafeInteger(sampleRuns) && sampleRuns > 0, `${name}: invalid sample count`)
 	for (let w = 0; w < warmupRuns; w++) {
 		verify(fn())
 	}
 	const samplesMs = []
 	return { sampleRuns, sample, report }
 	function sample() {
+		assert(samplesMs.length < sampleRuns, `${name}: already collected ${sampleRuns} samples`)
 		const started = now()
 		const actual = fn()
 		const elapsed = now() - started
 		verify(actual)
+		assert(Number.isFinite(elapsed) && elapsed >= 0, `${name}: invalid duration`)
 		samplesMs.push(elapsed)
 	}
 	function report() {
+		assert.equal(samplesMs.length, sampleRuns, `${name}: collected ${samplesMs.length} of ${sampleRuns} samples`)
 		const totalMs = samplesMs.reduce((a, b) => a + b, 0)
 		samplesMs.sort((a, b) => a - b)
 		return {
@@ -41,6 +46,6 @@ export function checkedBytecode(output) {
 	assert.equal(output.hasCompilerErrors(), false, JSON.stringify(output.diagnostics))
 	const contracts = Object.assign({}, ...Object.values(output.artifacts).map((artifact) => artifact.contracts))
 	const bytecode = [contracts.Counter.deployedBytecode.hex, contracts.Greeter.deployedBytecode.hex]
-	for (const hex of bytecode) assert.match(hex, /^0x[\da-f]+$/)
+	for (const hex of bytecode) assert.match(hex, /^0x(?:[\da-f]{2})+$/)
 	return bytecode
 }

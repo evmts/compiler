@@ -42,3 +42,42 @@ test('a changed compilation result fails even after a successful warmup', () => 
 	Greeter.deployedBytecode.hex = '0x03'
 	assert.throws(workload.sample, assert.AssertionError)
 })
+
+test('a partial compilation run cannot report the requested sample count', () => {
+	let clock = 0
+	const workload = register(
+		'compile',
+		0,
+		2,
+		() => ++clock,
+		(n) => assert.ok(n > 0),
+		() => clock,
+	)
+	workload.sample()
+	assert.throws(workload.report, /compile.*1 of 2/)
+	workload.sample()
+	assert.equal(workload.report().meanMs, 1)
+	assert.throws(workload.sample, /compile.*2 samples/)
+	assert.equal(clock, 2)
+})
+
+test('reject clock regressions and half bytes before scoring', () => {
+	const clock = [9, 8]
+	const workload = register(
+		'stitch',
+		0,
+		1,
+		() => 7,
+		(n) => assert.equal(n, 7),
+		() => clock.shift(),
+	)
+	assert.throws(workload.sample, /stitch.*duration/)
+	const Counter = { deployedBytecode: { hex: '0xabc' } }
+	const Greeter = { deployedBytecode: { hex: '0xab' } }
+	assert.throws(() =>
+		checkedBytecode({
+			hasCompilerErrors: () => false,
+			artifacts: { fixture: { contracts: { Counter, Greeter } } },
+		}),
+	)
+})
