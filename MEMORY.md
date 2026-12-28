@@ -55,7 +55,11 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
 - Project trusts its configuration, paths and compiler binaries. The walker
   skips symlinks and generated directories. Filesystem import callbacks
   bypass memoization. The discovery pass for named contracts owns a separate
-  output arena. Only names borrowed from the caller's file list survive it.
+  output arena. Imported names are copied into the request arena before
+  the next pass. The walk visits each logical unit once, restricts physical
+  files to the configured search and allowed directories, and bounds
+  dependency body reads by the compiler input budget. A selected library
+  and its path stay in that arena through compilation.
   On older solc, the unsupported import flag is replaced by an exclusively
   created empty working directory for the duration of the child process.
   File-specific settings and project inputs use the same source paths. A
@@ -125,19 +129,19 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
 - `libs/compiler/zig/Ast.zig` 86c8da73573450ee52c33cba6ecbd12975065d028cf8d8ca59dd68b4d4d036ac
 - `libs/compiler/zig/Bytecode.zig` c2d4a8d2ced03e03445cd8968f4d04d4c6571fd79ca273af70a946ade900cead
 - `libs/compiler/zig/Compatibility.zig` da773948b36c97f1c0603b7ec4ffc04f26a26314d9d4c55e23d42145e99d1848
-- `libs/compiler/zig/Compiler.zig` 3bbae7d56edc818126cc0ddcde74dab56cd4d9adcb3328e6653a2827efe099f7
+- `libs/compiler/zig/Compiler.zig` 369524b59ca7ff4177b4e5666f681d349d7a530a95781a6c91ad9eac443911d4
 - `libs/compiler/zig/DiskCache.zig` ae6f73fbe35d5c38f321168571822ebf5038e89f8fa4888506ba5b24ae263c1a
 - `libs/compiler/zig/Input.zig` a5b937c3fc5797dc7784859cc8489f329e5a674d558503f879c6ec8e9106e2f6
 - `libs/compiler/zig/LinuxSpawn.zig` 197f216bf07245a93045ed9fb26a9d6f96a4ffcb55ad1b307ae272ac515aa379
 - `libs/compiler/zig/Output.zig` 5001b10703db3c717cc50a0715b9052182e43e9439a2c2f7cd162b69c25d1bac
 - `libs/compiler/zig/Process.zig` 018595178ac75a3cd4e866c8580dfb205aeb2368ab77d244c4c9b43336c45458
-- `libs/compiler/zig/Project.zig` 67280a14828006ebddb64c8e54b820e4b9a6ffa1996cb2f55c8992912fc8da13
+- `libs/compiler/zig/Project.zig` f42b915e8248924cfbe631a0cbb4379518e9e2cda8d275e90f86742b4bfe7edd
 - `libs/compiler/zig/Solc.zig` 4d5bec232910d5a3b5beee2af271c1c72dca282cf9ca31fb7c3ac6955be6bad3
 - `libs/compiler/zig/ast/edges.zig` 6b5c619a1c42cb9ca4b04215bba984bb62454651ea27097e10a7e25764a0f972
 - `libs/compiler/zig/ast/stitch.zig` cc5cbd8bd15d162557e79dac2b73b882c4aaa94a05f44e16e149d5d77a4ca1e5
 - `libs/compiler/zig/ast/tree.zig` c10fc8c1d8ecdb1edb4323fc1b1219d2e4b2464e26443b17962102ff46def28d
 - `libs/compiler/zig/example.zig` bc9c5da9eccc0e056023c699a7c16a49920d28718804dc4f97cb6d0c343c9eb6
 - `libs/compiler/zig/integration.zig` 5f1df042ccfdcaee0d899635f06ca24b55f7a032f7d3ed9114cf36e8fc9b023d
-- `libs/compiler/zig/napi.zig` 4f411a04c138a9af20157612e929af570cc53e127955f954c43da0193f820d41
+- `libs/compiler/zig/napi.zig` 65af5269c9434ba4e5f9c367614f29452c0fea76bc4268126be2b36e088be5a0
 - `libs/compiler/zig/probe.zig` c627bd9c0589123ea32753fcfb55b55e37b97b168174671ee6450d26c5ed12e9
 - `libs/compiler/zig/root.zig` 72a111095df76766d701cfc08a5237db92c2f223d2cf6cabe1c3b3f92b4462d7

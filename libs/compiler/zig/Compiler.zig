@@ -42,6 +42,7 @@ const Cache = struct {
 pub fn Compiler(comptime config: Config) type {
     return struct {
         const Self = @This();
+        pub const max_input_bytes = config.max_input_bytes;
         allocator: Allocator,
         io: Io,
         options: Options,

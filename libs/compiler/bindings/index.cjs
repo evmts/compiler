@@ -75,7 +75,9 @@ function call(session, req) {
 			message =
 				req.op === 'contract'
 					? `No contract found for ${req.target}`
-					: `Invalid contract structure: Contract '${req.name}' not found`
+					: req.name == null
+						? 'Invalid contract structure: No contract found in AST'
+						: `Invalid contract structure: Contract '${req.name}' not found`
 		}
 		if (!message) throw err
 		throw Object.assign(new Error(message, { cause: err }), { code: err.code })
@@ -138,10 +140,58 @@ function mergeSettings(base, patch) {
 	)
 }
 
+// Preserve the public binding's case-insensitive enums. Keep unrecognized
+// standard JSON values intact for newer compilers and their diagnostics.
+function canonicalEnum(value, choices) {
+	if (typeof value !== 'string') return value
+	const lower = value.toLowerCase()
+	return choices.includes(lower) ? lower : value
+}
+
+const forks = [
+	'byzantium',
+	'constantinople',
+	'petersburg',
+	'istanbul',
+	'berlin',
+	'london',
+	'paris',
+	'shanghai',
+	'cancun',
+	'prague',
+	'osaka',
+]
+
+function normalizeSettings(extra) {
+	if (extra.metadata?.bytecodeHash != null)
+		extra.metadata = {
+			...extra.metadata,
+			bytecodeHash: canonicalEnum(extra.metadata.bytecodeHash, ['ipfs', 'none', 'bzzr1']),
+		}
+	if (extra.debug?.revertStrings != null)
+		extra.debug = {
+			...extra.debug,
+			revertStrings: canonicalEnum(extra.debug.revertStrings, ['default', 'strip', 'debug', 'verbosedebug']),
+		}
+	if (extra.modelChecker) {
+		const checker = { ...extra.modelChecker }
+		if (checker.engine != null) checker.engine = canonicalEnum(checker.engine, ['bmc', 'none', 'all', 'chc'])
+		for (const [field, choices] of Object.entries({
+			targets: ['assert', 'require'],
+			invariants: ['contract', 'reentrancy'],
+			solvers: ['chc', 'eld', 'bmc', 'allz3', 'cvc4', 'z3'],
+		})) {
+			if (Array.isArray(checker[field])) checker[field] = checker[field].map((v) => canonicalEnum(v, choices))
+		}
+		extra.modelChecker = checker
+	}
+}
+
 function settings(opts, language, requireAst = false) {
 	if (language === 'vyper') {
 		if (!opts.vyperSettings && !opts.includePaths && !opts.libraryPaths) return {}
 		const { path, searchPaths, ...options } = opts.vyperSettings ?? {}
+		if (options.evmVersion != null) options.evmVersion = canonicalEnum(options.evmVersion, forks)
 		const paths = [...(searchPaths ?? []), ...(opts.includePaths ?? []), ...(opts.libraryPaths ?? [])]
 		if (paths.length) options.search_paths = paths.map((dir) => resolve(opts.root ?? '.', dir))
 		options.outputSelection ??= {
@@ -149,10 +199,14 @@ function settings(opts, language, requireAst = false) {
 		}
 		return { json: JSON.stringify(options) }
 	}
-	const { viaIr, evmVersion, remappings = opts.remappings, optimizer, ...extra } = opts.solcSettings ?? {}
+	const { viaIr, evmVersion: fork, remappings = opts.remappings, optimizer, ...extra } = opts.solcSettings ?? {}
+	// The oracle defaults to Prague, capped by the selected solc release
+	// in Compatibility.zig. AST helpers leave the target to solc.
+	const evmVersion = canonicalEnum(fork ?? (requireAst ? undefined : 'prague'), forks)
 	if (!Object.keys(extra).length && !optimizer?.details) {
 		return { via_ir: viaIr, evm_version: evmVersion, optimizer, remappings }
 	}
+	normalizeSettings(extra)
 	if (extra.metadata) {
 		const { cborMetadata, ...fields } = extra.metadata
 		extra.metadata = cborMetadata === undefined ? fields : { ...fields, appendCBOR: cborMetadata }
@@ -304,7 +358,10 @@ class Compiler {
 		const language = req.language ?? (req.op === 'files' ? 'solidity' : options.language) ?? 'solidity'
 		const canReuse = session === this.#session && req.op === 'compile'
 		const memo =
-			canReuse && this.#memo?.severity === options.compilerSeverity && this.#memo?.ignored === options.ignoredErrorCodes
+			canReuse &&
+			this.#memo?.severity === options.compilerSeverity &&
+			this.#memo?.noArtifacts === options.noArtifacts &&
+			this.#memo?.ignored === options.ignoredErrorCodes
 				? this.#memo
 				: undefined
 		const response = call(session, {
@@ -328,6 +385,7 @@ class Compiler {
 				token: response.token,
 				output,
 				severity: options.compilerSeverity,
+				noArtifacts: options.noArtifacts,
 				ignored: options.ignoredErrorCodes?.length ? [...options.ignoredErrorCodes] : undefined,
 			}
 		return output
@@ -837,7 +895,7 @@ class CompileOutput {
 			}
 		}
 		this.#artifacts = Object.fromEntries(sources)
-		this.#raw = project && cacheHit ? { contracts: {}, sources: {}, errors: [] } : raw
+		this.#raw = project && cacheHit && !opts.noArtifacts ? { contracts: {}, sources: {}, errors: [] } : raw
 	}
 	get artifactsJson() {
 		return clone(this.#raw)

@@ -114,9 +114,7 @@ const Session = struct {
                 }
             }
             if (options.paths.include.len + options.paths.allow.len + options.paths.libraries.len != 0) {
-                session.compiler.options.base_path = project.paths.root;
-                session.compiler.options.include_paths = try std.mem.concat(a, String, &.{ project.paths.include_paths, project.paths.libraries });
-                session.compiler.options.allow_paths = project.paths.allowed_paths;
+                session.compiler.options = try project.resolverOptions(a, session.compiler.options);
             }
         }
         if (session.init_options.version) |release| session.compiler.options.solc_version = try std.SemanticVersion.parse(release);
@@ -209,13 +207,13 @@ fn loadFiles(a: Allocator, io: std.Io, req: Request, language: *tevm.Language, p
     return sources[0..count];
 }
 
-fn compileFiles(s: *Session, a: Allocator, language: tevm.Language, sources: []const tevm.Source, supplied: tevm.Settings) !tevm.Output {
+fn compileInputs(s: *Session, a: Allocator, language: tevm.Language, sources: []const tevm.Source, supplied: tevm.Settings, files: bool, token: ?u32) !?tevm.Output {
     const compiler = &s.compiler;
-    const settings = if (language == .solidity and s.project != null and s.project.?.layout != .synthetic)
+    const settings = if (files and language == .solidity and s.project != null and s.project.?.layout != .synthetic)
         try s.project.?.fileSettings(a, supplied)
     else
         supplied;
-    var result = try compiler.compileSources(language, sources, settings);
+    var result = (try compiler.compileWithMemo(language, sources, settings, token)) orelse return null;
     const project = s.project orelse return result;
     if (language != .solidity or project.layout == .synthetic or compiler.options.base_path != null) return result;
     for (result.diagnostics) |diagnostic| {
@@ -224,7 +222,7 @@ fn compileFiles(s: *Session, a: Allocator, language: tevm.Language, sources: []c
         const options = try project.resolverOptions(a, compiler.options);
         var resolver = tevm.Compiler(.{}).init(gpa, compiler.io, options);
         defer resolver.deinit();
-        return resolver.compileSources(language, sources, settings);
+        return try resolver.compileSources(language, sources, settings);
     }
     return result;
 }
@@ -262,8 +260,7 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
             }
             if (req.op == .files) sources = try loadFiles(a, compiler.io, req, &language, project);
             var out = switch (req.op) {
-                .compile => (try compiler.compileWithMemo(language, sources, req.settings, if (use_virtual or req.build_info) null else req.token)) orelse return "null",
-                .files => try compileFiles(s, a, language, sources, if (language == .vyper) req.vyper_settings else req.settings),
+                .compile, .files => (try compileInputs(s, a, language, sources, if (req.op == .files and language == .vyper) req.vyper_settings else req.settings, req.op == .files, if (req.op == .files or use_virtual or req.build_info) null else req.token)) orelse return "null",
                 .project => try (s.project orelse return error.MissingProject).compileProject(compiler, req.settings),
                 .contract => try (s.project orelse return error.MissingProject).compileContract(compiler, req.target, req.settings),
                 else => unreachable,
@@ -333,7 +330,7 @@ fn editAst(compiler: *AstCompiler, a: Allocator, req: Request) !String {
         return error.MissingAst;
     defer ast.deinit();
     switch (req.op) {
-        .parse => if (req.ast != null) try ast.requireContract(req.name),
+        .parse => if (req.ast != null and req.name != null) try ast.requireContract(req.name),
         .shadow => {
             const opts: tevm.Ast.Shadow = .{ .contract = req.name, .strategy = req.strategy };
             if (req.fragment_ast) {

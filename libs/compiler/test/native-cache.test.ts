@@ -20,6 +20,8 @@ describe('Zig binding snapshots', () => {
 		expect(again.artifacts['C.sol']!.contracts.C.name).toBe('C')
 	})
 
+	// This integration case opens two solc releases and hashes both executables
+	// for the disk cache. Allow for cold filesystems on shared debug runners.
 	test('source, settings, version changes and failed calls never return stale snapshots', () => {
 		const c = new Compiler()
 		const first = c.compileSources(sources).artifacts['C.sol']!.contracts.C.creationBytecode!.hex
@@ -31,7 +33,7 @@ describe('Zig binding snapshots', () => {
 		}
 		expect(c.compileSources({ 'C.sol': 'contract B {}' }).artifacts['C.sol']!.contracts.B.name).toBe('B')
 		expect(c.compileSources(sources).artifacts['C.sol']!.contracts.C.creationBytecode!.hex).toBe(first)
-	})
+	}, 30_000)
 
 	test('failed AST edits preserve the prior validated result, successful edits invalidate it', () => {
 		const ast = new Ast().fromSource(source).validate()

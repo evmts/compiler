@@ -423,17 +423,163 @@ pub fn checkVersion(self: Project, allocator: Allocator, io: Io, options: Option
 pub fn resolverOptions(self: Project, a: Allocator, base: Options) !Options {
     var options = base;
     options.base_path = self.paths.root;
-    options.include_paths = try std.mem.concat(a, String, &.{ self.paths.include_paths, self.paths.libraries });
+    // solc counts each matching search root, including a repeated base.
+    // Preserve the first occurrence across includes, defaults and overrides.
+    const combined = try std.mem.concat(a, String, &.{ self.paths.include_paths, self.paths.libraries });
+    const paths = try self.canonicalPaths(a, combined);
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    try seen.put(a, self.paths.root, {});
+    var count: usize = 0;
+    for (paths) |dir| {
+        if ((try seen.getOrPut(a, dir)).found_existing) continue;
+        combined[count] = dir;
+        count += 1;
+    }
+    options.include_paths = combined[0..count];
     options.allow_paths = self.paths.allowed_paths;
     return options;
+}
+
+const tree = @import("ast/tree.zig");
+const Selection = union(enum) {
+    files: []const String,
+    dependency: Input.Source,
+};
+
+// solc 0.8.4 emits only "file" in parsing mode. Derive the logical
+// unit name using Solidity's relative paths and longest matching remapping.
+// Newer compilers resolve this themselves, including context prefixes.
+fn importName(a: Allocator, node: std.json.Value, parent: String, mappings: []const String) !String {
+    const key = tree.text(node, "absolutePath");
+    if (key.len != 0) return key;
+    const raw = tree.text(node, "file");
+    const logical = if (std.mem.startsWith(u8, raw, "./") or std.mem.startsWith(u8, raw, "../"))
+        try path.resolveAllocPosix(a, &.{ path.dirnamePosix(parent) orelse ".", raw })
+    else
+        raw;
+    var longest_context: usize = 0;
+    var longest_prefix: usize = 0;
+    var replacement: ?String = null;
+    for (mappings) |mapping| {
+        const equal = std.mem.findScalar(u8, mapping, '=') orelse continue;
+        const left = mapping[0..equal];
+        const colon = std.mem.findScalar(u8, left, ':');
+        const context = if (colon) |i| left[0..i] else "";
+        const prefix = if (colon) |i| left[i + 1 ..] else left;
+        if (context.len < longest_context or (context.len == longest_context and prefix.len < longest_prefix)) continue;
+        if (!std.mem.startsWith(u8, parent, context) or !std.mem.startsWith(u8, logical, prefix)) continue;
+        longest_context = context.len;
+        longest_prefix = prefix.len;
+        replacement = mapping[equal + 1 ..];
+    }
+    if (replacement) |target| return try std.mem.concat(a, u8, &.{ target, logical[longest_prefix..] });
+    return logical;
+}
+
+test "legacy parse-only imports use the importing unit, context and longest prefix" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var node: std.json.Value = .{ .object = .empty };
+    try node.object.put(a, "file", .{ .string = "../dep/C.sol" });
+    const parent = "contracts/util/A.sol";
+    try t.expectEqualStrings("contracts/dep/C.sol", try importName(a, node, parent, &.{}));
+    const mappings = [_]String{ "contracts/dep/=first/", "contracts/:contracts/dep/=lib/", "contracts/:contracts/=other/", "test/:contracts/dep/=wrong/" };
+    try t.expectEqualStrings("lib/C.sol", try importName(a, node, parent, &mappings));
+    try node.object.put(a, "absolutePath", .{ .string = "solc/C.sol" });
+    try t.expectEqualStrings("solc/C.sol", try importName(a, node, parent, &mappings));
+}
+
+fn collectImports(a: Allocator, unit: std.json.Value, parent: String, mappings: []const String, pending: *std.ArrayList(String), seen: *std.StringHashMapUnmanaged(void)) !void {
+    for ((try tree.list(unit, "nodes")).items) |node| {
+        if (!tree.is(node, "ImportDirective")) continue;
+        const key = try importName(a, node, parent, mappings);
+        if (key.len == 0 or seen.contains(key)) continue;
+        // Discovery responses are freed after every breadth-first pass.
+        const owned = try a.dupe(u8, key);
+        try seen.put(a, owned, {});
+        try pending.append(a, owned);
+    }
+}
+
+fn within(dir: String, file: String) bool {
+    return dir.len != 0 and std.mem.startsWith(u8, file, dir) and file.len > dir.len and
+        (path.isSep(dir[dir.len - 1]) or path.isSep(file[dir.len]));
+}
+
+// The parse-only callback leaves imports unresolved. Follow only the
+// logical names reported by solc, within configured search/allowed roots.
+// Ignore unresolved imports here so an unrelated broken file cannot hide
+// a valid target. Compiling a target still reports its own missing imports.
+fn dependency(self: Project, a: Allocator, search: []const String, allowed: []const String, key: String, remaining: *usize) !?Input.Source {
+    if (std.mem.findScalar(u8, key, 0) != null) return null;
+    var match: ?String = null;
+    for (search) |base| {
+        const file = try path.resolveAlloc(a, &.{ base, key });
+        const physical = Dir.cwd().realPathFileAlloc(self.io, file, a) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir, error.AccessDenied => continue,
+            else => return err,
+        };
+        for (allowed) |dir| {
+            if (within(dir, physical)) break;
+        } else continue;
+        if (match) |other| {
+            if (!std.mem.eql(u8, other, physical)) return null;
+        }
+        match = physical;
+        if (path.isAbsolute(key)) break;
+    }
+    const file = match orelse return null;
+    const stat = try Dir.cwd().statFile(self.io, file, .{});
+    if (stat.kind != .file) return null;
+    const content = try Dir.cwd().readFileAlloc(self.io, file, a, .limited(remaining.*));
+    remaining.* -= content.len;
+    return .{ .path = key, .content = content };
+}
+
+fn importedContract(self: Project, a: Allocator, parser: anytype, units: Output, files: []const String, name: String, parse: Input.Settings) !?Input.Source {
+    var pending: std.ArrayList(String) = .empty;
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    for (files) |file| try seen.put(a, file, {});
+    for (files) |file| {
+        if (units.ast(file)) |unit| try collectImports(a, unit, file, parse.remappings, &pending, &seen);
+    }
+    if (pending.items.len == 0) return null;
+    if (parser.options.base_path == null) parser.options = try self.resolverOptions(a, parser.options);
+    const search = try std.mem.concat(a, String, &.{ &.{self.paths.root}, parser.options.include_paths });
+    const allowed = try std.mem.concat(a, String, &.{ search, parser.options.allow_paths });
+    var remaining: usize = @TypeOf(parser.*).max_input_bytes;
+    var match: ?Input.Source = null;
+    var batch: std.ArrayList(Input.Source) = .empty;
+    while (pending.items.len != 0) {
+        batch.clearRetainingCapacity();
+        for (pending.items) |key| {
+            if (try self.dependency(a, search, allowed, key, &remaining)) |source| try batch.append(a, source);
+        }
+        pending.clearRetainingCapacity();
+        if (batch.items.len == 0) break;
+        var parsed = try parser.compileSources(.solidity, batch.items, parse);
+        defer parsed.deinit();
+        for (batch.items) |source| {
+            const unit = parsed.ast(source.path) orelse continue;
+            try collectImports(a, unit, source.path, parse.remappings, &pending, &seen);
+            _ = tree.contract(unit, name) catch |err| switch (err) {
+                error.ContractNotFound => continue,
+                else => return err,
+            };
+            if (match != null) return error.AmbiguousContract;
+            match = source;
+        }
+    }
+    return match;
 }
 
 // Ask solc for the import graph without type-checking unrelated contracts.
 // The discovery compiler owns a separate cache, so it cannot evict a prior
 // successful build of the selected closure.
-fn selectFiles(self: Project, a: Allocator, compiler: anytype, root: Dir, files: []const String, name: String, settings: Input.Settings) ![]const String {
+fn selectFiles(self: Project, a: Allocator, compiler: anytype, root: Dir, files: []const String, name: String, settings: Input.Settings) !Selection {
     if (files.len == 0) return error.ContractNotFound;
-    const tree = @import("ast/tree.zig");
     var options = compiler.options;
     options.cache_dir = null;
     options.capture_input = false;
@@ -473,11 +619,11 @@ fn selectFiles(self: Project, a: Allocator, compiler: anytype, root: Dir, files:
         for (files) |file| if (!broken.contains(file)) {
             try valid.append(a, file);
         };
-        if (valid.items.len == 0 or valid.items.len == files.len) return files;
+        if (valid.items.len == 0 or valid.items.len == files.len) return .{ .files = files };
         var retry = try parser.compileFiles(root, valid.items, parse);
         std.mem.swap(Output, &units, &retry);
         retry.deinit();
-        if (units.hasCompilerErrors()) return files;
+        if (units.hasCompilerErrors()) return .{ .files = files };
     }
     var selected: ?String = null;
     for (files) |file| {
@@ -489,7 +635,11 @@ fn selectFiles(self: Project, a: Allocator, compiler: anytype, root: Dir, files:
         if (selected != null) return error.AmbiguousContract;
         selected = file;
     }
-    const entry = selected orelse return if (excluded_broken) files else error.ContractNotFound;
+    if (try self.importedContract(a, &parser, units, files, name, parse)) |dep| {
+        if (selected != null) return error.AmbiguousContract;
+        return .{ .dependency = dep };
+    }
+    const entry = selected orelse return if (excluded_broken) .{ .files = files } else error.ContractNotFound;
     var pending: std.ArrayList(String) = .empty;
     var needed: std.StringHashMapUnmanaged(void) = .empty;
     try pending.append(a, entry);
@@ -497,7 +647,7 @@ fn selectFiles(self: Project, a: Allocator, compiler: anytype, root: Dir, files:
         if ((try needed.getOrPut(a, file)).found_existing) continue;
         const unit = units.ast(file) orelse continue;
         for ((try tree.list(unit, "nodes")).items) |node| {
-            if (tree.is(node, "ImportDirective")) try pending.append(a, tree.text(node, "absolutePath"));
+            if (tree.is(node, "ImportDirective")) try pending.append(a, try importName(a, node, file, mappings));
         }
     }
     // Retain original order and paths owned by the outer scratch arena.
@@ -505,7 +655,7 @@ fn selectFiles(self: Project, a: Allocator, compiler: anytype, root: Dir, files:
     for (files) |file| if (needed.contains(file)) {
         try filtered.append(a, file);
     };
-    return filtered.items;
+    return .{ .files = filtered.items };
 }
 
 pub fn compileProject(self: Project, compiler: anytype, overrides: Input.Settings) !Output {
@@ -544,7 +694,14 @@ pub fn fileSettings(self: Project, scratch: Allocator, settings: Input.Settings)
         if (files.* != .object) continue;
         var mapped: std.json.Value = .{ .object = .empty };
         for (files.object.keys(), files.object.values()) |name, entry| {
-            const logical = if (path.isAbsolute(name)) try self.sourceName(scratch, name) else name;
+            const logical = if (path.isAbsolute(name)) blk: {
+                if (std.mem.findScalar(u8, name, 0) != null) return error.InvalidPath;
+                const physical = Dir.cwd().realPathFileAlloc(self.io, name, scratch) catch |err| switch (err) {
+                    error.FileNotFound, error.NotDir => try path.resolveAlloc(scratch, &.{name}),
+                    else => return err,
+                };
+                break :blk try self.sourceName(scratch, physical);
+            } else name;
             if (mapped.object.contains(logical)) return error.DuplicateSourcePath;
             try mapped.object.put(scratch, logical, entry);
             if (!std.mem.eql(u8, logical, name)) changed = true;
@@ -568,7 +725,15 @@ fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings,
     defer root.close(compiler.io);
     const names = try scratch.allocator().alloc(String, files.len);
     for (names, files) |*name, file| name.* = try self.sourceName(scratch.allocator(), file);
-    const selected = if (target) |name| try self.selectFiles(scratch.allocator(), compiler, root, names, name, settings) else names;
+    const selected = if (target) |name| switch (try self.selectFiles(scratch.allocator(), compiler, root, names, name, settings)) {
+        .files => |list| list,
+        .dependency => |dep| {
+            const options = try self.resolverOptions(scratch.allocator(), compiler.options);
+            var resolver = @TypeOf(compiler.*).init(a, compiler.io, options);
+            defer resolver.deinit();
+            return resolver.compileSources(.solidity, &.{dep}, settings);
+        },
+    } else names;
     var result = try compiler.compileFiles(root, selected, settings);
     // A project can import a library outside the enumerated source tree.
     // Let solc resolve that import under the explicit project root. A disk

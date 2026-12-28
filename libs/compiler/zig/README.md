@@ -57,7 +57,9 @@ const b = out.contract("B.sol", "B") orelse return error.MissingContract;
   remappings, metadata hash and parse-only output.
 - Set `Options.solc_version` to the trusted compiler release to apply the
   Foundry 0.19.5 compatibility rules for supported EVM versions and optional
-  settings. Node selects this from the installed version. Yul drops Solidity
+  settings. Node selects this from the installed version. Node compiler calls default
+  to Prague capped by that release, matching the Rust API. AST helpers
+  leave an omitted EVM target to solc. Yul drops Solidity
   remappings before encoding. Cache keys reflect the resulting input.
 - Zig errors report invalid requests, I/O failures or malformed responses.
   Inspect `out.diagnostics` and `out.hasCompilerErrors()` for source failures.
@@ -232,7 +234,12 @@ JavaScript configuration is never executed. Reopen after a settings change.
 Source files are reread in sorted order on each call. Project source unit
 names are root-relative inside the standard JSON graph and build records.
 JavaScript maps the resulting artifacts back to their absolute paths. Use `compileProject`
-for all Solidity sources, including Foundry test and script trees. A contract name must be unique. `compileContract` uses solc in parsing mode to discover the selected unit and its transitive imports before type checking. It narrows `output.contracts` and keeps the complete backend response for that graph in `output.raw`.
+for all Solidity sources, including Foundry test and script trees. A contract name must be unique. `compileContract` uses solc in parsing mode
+to discover the selected unit and its transitive imports before type checking.
+Imported contracts can be selected directly. The search follows import
+directives from project sources and skips unreferenced library files.
+It narrows `output.contracts` and keeps the complete backend response for
+that graph in `output.raw`.
 
 To publish a successful output, call
 `project.writeArtifacts(allocator, io, output)`. Enable `capture_input` in
@@ -246,7 +253,9 @@ Identical files retain their timestamps. Use `Project.virtualSourcePath` and
 Per-call settings take precedence over project defaults. An explicit
 project version must match the executable. If a source import is missing
 from the enumerated graph, the project resolves it through solc with
-project-specific base, library and allowed paths. This requires trusted
+project-specific base, library and allowed paths. This also applies to
+inline Solidity on the Foundry and Hardhat Node compilers. Search paths
+are deduplicated after canonicalization. This requires trusted
 project configuration. Such results bypass the memory cache.
 
 Use `Solc.isInstalled(allocator, io, svm_root, "0.8.30")` to check a trusted

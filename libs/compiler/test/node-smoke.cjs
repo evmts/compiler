@@ -824,3 +824,173 @@ test('leading braces in Yul and Solidity do not imply a serialized source unit',
 	writeFileSync(bad, '{ broken }')
 	assert.ok(c.compileFiles([bad]).errors.some((e) => e.errorType === 'ParserError'))
 })
+
+test('compiler and AST normalize recognized nested enum spellings without changing caller settings', () => {
+	const compiler = new Compiler({ cacheEnabled: false })
+	const source = 'contract A { function f() public pure { require(false, "reason"); } }'
+	for (const solcSettings of [
+		{ evmVersion: 'Paris' },
+		{
+			evmVersion: 'LoNdon',
+			debug: { revertStrings: 'Strip' },
+			metadata: { bytecodeHash: 'None' },
+			modelChecker: { engine: 'None', targets: ['Assert'], invariants: ['Contract'] },
+		},
+	]) {
+		const saved = structuredClone(solcSettings)
+		const out = compiler.compileSource(source, { solcSettings })
+		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+		const ast = new Ast({ solcSettings }).fromSource(source)
+		assert.ok(ast.validate())
+		assert.deepEqual(solcSettings, saved)
+	}
+})
+
+test('canonical include directories do not duplicate the base path or library roots', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'contracts'))
+	mkdirSync(join(root, 'node_modules/dep'), { recursive: true })
+	const file = join(root, 'contracts/A.sol')
+	writeFileSync(file, 'import "dep/B.sol"; import "C.sol"; contract A is B, C {}')
+	writeFileSync(join(root, 'node_modules/dep/B.sol'), 'contract B {}')
+	writeFileSync(join(root, 'C.sol'), 'contract C {}')
+	for (const solcVersion of ['0.8.30', '0.8.4']) {
+		if (!Compiler.isSolcVersionInstalled(solcVersion)) continue
+		const c = Compiler.fromHardhatRoot(root, {
+			solcVersion,
+			includePaths: ['.', root, 'node_modules/'],
+			libraryPaths: ['./node_modules'],
+		})
+		for (const out of [c.compileProject(), c.compileContract('A'), c.compileFiles([file])]) {
+			assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.diagnostics))
+			assert.ok(out.artifacts[file].contracts.A)
+		}
+	}
+	mkdirSync(join(root, 'other/dep'), { recursive: true })
+	writeFileSync(join(root, 'other/dep/B.sol'), 'contract B {}')
+	if (Compiler.isSolcVersionInstalled('0.8.4'))
+		assert.throws(
+			() => Compiler.fromHardhatRoot(root, { solcVersion: '0.8.4', libraryPaths: ['other'] }).compileProject(),
+			/AmbiguousImport/,
+		)
+	const ambiguous = Compiler.fromHardhatRoot(root, { libraryPaths: ['other'] }).compileProject()
+	assert.ok(ambiguous.errors.some((e) => /ambiguous/i.test(e.message)))
+})
+
+test('an omitted compiler target follows the Rust default capped by the release', (t) => {
+	for (const [solcVersion, evmVersion] of [
+		['0.8.29', 'prague'],
+		['0.8.20', 'shanghai'],
+	]) {
+		if (!Compiler.isSolcVersionInstalled(solcVersion)) continue
+		const root = workspace(t)
+		const c = Compiler.fromRoot(root, { cacheEnabled: false, solcVersion, buildInfoEnabled: true })
+		for (const solcSettings of [{}, { metadata: { bytecodeHash: 'none' } }]) {
+			const source = 'contract A {}'
+			const out = c.compileSource(source, { solcSettings })
+			assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+			const explicit = c.compileSource(source, { solcSettings: { ...solcSettings, evmVersion } })
+			assert.equal(out.artifact.contracts.A.creationBytecode.hex, explicit.artifact.contracts.A.creationBytecode.hex)
+		}
+		const dir = c.getPaths().buildInfos
+		assert.ok(readdirSync(dir).length >= 2)
+		for (const file of readdirSync(dir))
+			assert.equal(JSON.parse(readFileSync(join(dir, file), 'utf8')).input.settings.evmVersion, evmVersion)
+	}
+})
+
+test('noArtifacts preserves the raw result on repeated builds', (t) => {
+	const root = workspace(t)
+	const file = join(root, 'A.sol')
+	writeFileSync(file, 'contract A {}')
+	const c = Compiler.fromRoot(root, { noArtifacts: true })
+	for (const build of [
+		() => c.compileProject(),
+		() => c.compileContract('A'),
+		() => c.compileSource('contract B {}'),
+	]) {
+		const first = build().artifactsJson
+		assert.ok(Object.keys(first.contracts).length)
+		const next = build()
+		assert.deepEqual(next.artifactsJson, first)
+		assert.deepEqual(next.toJson().rawArtifacts, first)
+	}
+})
+
+test('selects only reachable library contracts and follows their own imports', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'contracts'))
+	mkdirSync(join(root, 'node_modules/dep'), { recursive: true })
+	writeFileSync(join(root, 'contracts/Import.sol'), 'import "dep/B.sol"; contract Bad { uint v = "s"; }')
+	writeFileSync(join(root, 'node_modules/dep/B.sol'), 'import "./C.sol"; contract B is C {}')
+	writeFileSync(join(root, 'node_modules/dep/C.sol'), 'contract C {}')
+	writeFileSync(join(root, 'node_modules/dep/NotImported.sol'), 'contract NotImported {}')
+	for (const solcVersion of ['0.8.30', '0.8.4']) {
+		if (!Compiler.isSolcVersionInstalled(solcVersion)) continue
+		const c = Compiler.fromHardhatRoot(root, { solcVersion })
+		for (const name of ['B', 'C']) {
+			const out = c.compileContract(name)
+			assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+			assert.equal(out.artifact.sourcePath, join(root, 'node_modules/dep/' + name + '.sol'))
+			assert.ok(out.artifact.contracts[name].creationBytecode.hex)
+		}
+		assert.throws(() => c.compileContract('NotImported'), /No contract found/)
+	}
+	writeFileSync(join(root, 'contracts/Also.sol'), 'contract C {}')
+	assert.throws(() => Compiler.fromHardhatRoot(root).compileContract('C'), /More than one contract/)
+})
+
+test('valid source units without contracts round-trip through AST getters', () => {
+	const source = 'pragma solidity ^0.8.0; error Unauthorized(); uint256 constant FEE = 100;'
+	const c = new Compiler({ cacheEnabled: false })
+	const unit = c.compileSource(source).artifact.ast.sourceUnit()
+	assert.ok(unit.nodes.some((node) => node.nodeType === 'ErrorDefinition'))
+	const ast = new Ast().fromSource(source)
+	assert.deepEqual(new Ast().fromSource(ast.sourceUnit()).sourceUnit(), ast.sourceUnit())
+	assert.throws(() => new Ast({ instrumentedContract: 'Missing' }).fromSource(unit), /Contract 'Missing' not found/)
+	assert.throws(() => ast.injectShadow('uint x;'), /No contract found in AST/)
+})
+
+test('absolute file settings through a symlink address the physical project', {
+	skip: process.platform === 'win32',
+}, (t) => {
+	const dir = workspace(t)
+	const root = join(dir, 'real')
+	const link = join(dir, 'alias')
+	mkdirSync(join(root, 'src'), { recursive: true })
+	require('node:fs').symlinkSync(root, link, 'dir')
+	const file = join(root, 'src/A.sol')
+	const alias = join(link, 'src/A.sol')
+	writeFileSync(
+		file,
+		'library L {function f() external pure returns(uint){return 1;}} contract A {function g() external pure returns(uint){return L.f();}}',
+	)
+	const address = '34'.repeat(20)
+	const libraries = { [alias]: { L: '0x' + address } }
+	const outputSelection = { [alias]: { A: ['evm.bytecode.object'] } }
+	const c = Compiler.fromFoundryRoot(link, { solcSettings: { libraries, outputSelection } })
+	for (const out of [c.compileProject(), c.compileFiles([alias]), c.compileContract('A')])
+		assert.ok(out.artifacts[file].contracts.A.creationBytecode.hex.includes(address))
+	assert.throws(
+		() => c.compileProject({ solcSettings: { libraries: { [file]: libraries[alias] } } }),
+		/DuplicateSourcePath/,
+	)
+})
+
+test('inline project imports use the same search paths and observe changes', (t) => {
+	for (const foundry of [true, false]) {
+		const root = workspace(t)
+		const lib = join(root, foundry ? 'lib/dep/src' : 'node_modules/dep')
+		mkdirSync(lib, { recursive: true })
+		const file = join(lib, 'Dep.sol')
+		writeFileSync(file, 'contract Dep {}')
+		const c = foundry ? Compiler.fromFoundryRoot(root) : Compiler.fromHardhatRoot(root)
+		const source = 'import "dep/Dep.sol"; contract Inline is Dep {}'
+		const build = () => c.compileSources({ 'virtual/Inline.sol': source })
+		assert.ok(c.compileSource(source).artifacts['__VIRTUAL__.sol'].contracts.Inline)
+		assert.ok(build().artifacts['virtual/Inline.sol'].contracts.Inline)
+		writeFileSync(file, 'contract Changed {}')
+		assert.ok(build().hasCompilerErrors())
+		assert.ok(c.compileSource(source).hasCompilerErrors())
+	}
+})
