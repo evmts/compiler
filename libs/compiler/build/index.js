@@ -691,7 +691,7 @@ function linked(code) {
 	// A linker may retain relocation offsets after substituting addresses.
 	if (
 		!code ||
-		/__.{36}__/s.test(code.object) ||
+		/__.{38}/s.test(code.object) ||
 		(code.object?.includes('__') && Object.keys(code.linkReferences ?? {}).length)
 	)
 		return
@@ -1027,26 +1027,72 @@ function displayPath(file, slashPaths) {
 	return slashPaths === false ? file.replaceAll('/', '\\') : file.replaceAll('\\', '/')
 }
 
+// The disk resolver encodes a drive as "/@drive/C/" inside solc's input.
+function decodeDrives(text) {
+	return process.platform === 'win32' ? text.replace(/\/@drive\/([A-Za-z])\//g, '$1:/') : text
+}
+
 // solc derives each placeholder from "<source unit>:<library>". Rename both
-// so that linkers can use either the offsets or the qualified name.
-function renameLinks(code, rename) {
-	if (!code?.linkReferences) return
-	const references = {}
-	for (const [unit, libraries] of Object.entries(code.linkReferences)) {
-		const path = rename(unit)
-		const group = (references[path] ??= {})
-		for (const [name, slots] of Object.entries(libraries)) {
-			group[name] = [...(group[name] ?? []), ...slots]
-			if (path === unit || !code.object) continue
-			const [from, to] = [unit, path].map((file) => call(tools, { op: 'placeholder', target: `${file}:${name}` }))
-			code.object = code.object.replaceAll(from, () => to)
+// so that linkers can use either the offsets or the qualified name. Without
+// selected offsets, look for a library declaration that matches a placeholder.
+function renameLinks(codes, files, rename) {
+	const names = new Set()
+	let searched = false
+	for (const code of codes) {
+		if (code.linkReferences) {
+			const references = {}
+			for (const [unit, libraries] of Object.entries(code.linkReferences)) {
+				const group = (references[rename(unit)] ??= {})
+				for (const [name, slots] of Object.entries(libraries)) {
+					group[name] = [...(group[name] ?? []), ...slots]
+					names.add(`${unit}:${name}`)
+				}
+			}
+			code.linkReferences = references
+		} else if (!searched && code.object?.includes('__')) {
+			searched = true
+			for (const [unit, file] of files) {
+				for (const [, name] of sourceText(file).matchAll(/\blibrary\s+([A-Za-z_$][\w$]*)/g))
+					names.add(`${unit}:${name}`)
+			}
 		}
 	}
-	code.linkReferences = references
+	if (!names.size) return
+	// Releases before 0.5.0 embed the start of the name instead of its hash.
+	const placeholders = (files) => [
+		...call(tools, { op: 'placeholders', files }),
+		...files.map((name) => ('__' + name.slice(0, 36)).padEnd(40, '_')),
+	]
+	const from = placeholders([...names])
+	const to = placeholders([...names].map((name) => renameContract(name, rename)))
+	const holes = new Map(from.map((hole, i) => [hole, to[i]]))
+	for (const code of codes) {
+		if (code.object) code.object = code.object.replace(/__.{38}/gs, (hole) => holes.get(hole) ?? hole)
+	}
+}
+
+function sourceText(file) {
+	try {
+		return require('node:fs').readFileSync(file, 'utf8')
+	} catch {
+		return ''
+	}
+}
+
+function renameContract(name, rename) {
+	const colon = name.lastIndexOf(':')
+	return rename(name.slice(0, colon)) + name.slice(colon)
+}
+
+function renameLayout(layout, rename) {
+	const members = Object.values(layout?.types ?? {}).flatMap((type) => type.members ?? [])
+	for (const slot of [...(layout?.storage ?? []), ...members]) {
+		if (slot.contract) slot.contract = renameContract(slot.contract, rename)
+	}
 }
 
 function projectSource(paths, name, slashPaths) {
-	if (process.platform === 'win32') name = name.replace(/^\/@drive\/([A-Za-z])\//, '$1:/')
+	name = decodeDrives(name)
 	// Import callbacks return logical source names even for files loaded
 	// from an include directory. Follow the same base and include order.
 	let file = resolve(paths.root, name)
@@ -1088,6 +1134,9 @@ class CompileOutput {
 		// consistent identity for artifact keys and diagnostic locations.
 		if (response.projectPaths || virtual || opts.listed) {
 			for (const item of raw.errors ?? []) {
+				for (const field of ['message', 'formattedMessage']) {
+					if (item[field]) item[field] = decodeDrives(item[field])
+				}
 				for (const location of [item.sourceLocation, ...(item.secondarySourceLocations ?? [])]) {
 					if (location?.file) location.file = sourcePathFor(location.file)
 				}
@@ -1126,8 +1175,22 @@ class CompileOutput {
 		// Foundry 0.19.5 compiles listed files under absolute names, which also
 		// appear in ASTs and link references. Project and virtual builds use
 		// relative names there and only publish absolute source and contract keys.
-		const renamed = !vyper && opts.listed
-		const rename = (unit) => paths.get(unit) ?? sourcePathFor(unit)
+		// An encoded drive is internal, so every build publishes the file instead.
+		const rename = (unit) =>
+			opts.listed || decodeDrives(unit) !== unit ? (paths.get(unit) ?? sourcePathFor(unit)) : unit
+		const renamed = !vyper && [...paths.keys()].some((unit) => rename(unit) !== unit)
+		if (renamed) {
+			const outputs = Object.values(raw.contracts).flatMap((items) => Object.values(items))
+			renameLinks(
+				outputs.flatMap(({ evm }) => [evm?.bytecode, evm?.deployedBytecode].filter(Boolean)),
+				paths,
+				rename,
+			)
+			for (const item of outputs) {
+				renameLayout(item.storageLayout, rename)
+				renameLayout(item.transientStorageLayout, rename)
+			}
+		}
 		for (const [path, sourcePath] of paths) {
 			const file = Object.hasOwn(raw.sources, path) ? raw.sources[path] : {}
 			const items = Object.hasOwn(raw.contracts, path) ? raw.contracts[path] : {}
@@ -1135,7 +1198,7 @@ class CompileOutput {
 			if (ast) normalizeNodes(ast)
 			if (ast && renamed) {
 				for (const node of [ast, ...ast.nodes]) {
-					if (paths.has(node.absolutePath)) node.absolutePath = paths.get(node.absolutePath)
+					if (node.absolutePath) node.absolutePath = rename(node.absolutePath)
 				}
 			}
 			if (vyper) file.ast = {}
@@ -1150,17 +1213,13 @@ class CompileOutput {
 			const contracts = []
 			for (const [name, item] of Object.entries(items)) {
 				const deployed = item.evm?.deployedBytecode
-				if (renamed) for (const code of [item.evm?.bytecode, deployed]) renameLinks(code, rename)
 				if (deployed?.immutableReferences && !Object.keys(deployed.immutableReferences).length)
 					delete deployed.immutableReferences
 				item.abi?.sort(byAbiKind)
-				if (vyper) {
-					for (const code of [item.evm?.bytecode, deployed]) {
-						if (code?.object) {
-							code.object = code.object.replace(/^0x/, '')
-							code.linkReferences ??= {}
-						}
-					}
+				for (const code of [item.evm?.bytecode, deployed]) {
+					if (!code?.object) continue
+					if (vyper) code.object = code.object.replace(/^0x/, '')
+					code.linkReferences ??= {}
 				}
 				if (!selected || (selected === path && name === opts.select))
 					contracts.push([name, snapshot(name, item, sourcePath, file.id, project)])

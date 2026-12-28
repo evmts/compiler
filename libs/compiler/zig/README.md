@@ -323,8 +323,10 @@ solc's context delimiter. File operations and the Node artifact paths
 use the original drive. Set `slashPaths: false` for Windows separators.
 Raw output always uses file paths for contract and source keys. As with
 Foundry 0.19.5, `compileFiles` also uses them for link references, library
-placeholders and AST paths, whereas project builds keep the root-relative
-source unit names there.
+placeholders, storage layouts and AST paths, whereas project builds keep the
+root-relative source unit names there. Text that solc generates (metadata,
+IR, assembly and formatted diagnostics) keeps the root-relative names in both.
+The metadata hash in the bytecode then does not depend on the project's location.
 An absolute import of a supplied project unit resolves to that unit, including
 when a remapping produced the absolute name. Disk builds with relative
 unit names translate project contexts into the same relative coordinates.

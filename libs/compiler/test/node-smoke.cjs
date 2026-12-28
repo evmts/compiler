@@ -2809,6 +2809,33 @@ test('library relocations and AST paths agree with the names of each build kind'
 	const plain = placeholders(Compiler.fromRoot(root, opts).compileFiles([a, l]), (file) => file)
 	assert.match(plain[0], /^__\$[\da-f]{34}\$__$/)
 	assert.deepEqual(files, plain)
+	// Neither name depends on the other selected outputs.
+	writeFileSync(
+		a,
+		'import "./L.sol";contract A{struct S{uint v;} S s;function f()external view returns(uint){return L.f()+s.v;}}',
+	)
+	const select = (...fields) => ({ solcSettings: { outputSelection: { '*': { '*': fields } } } })
+	for (const [kind, unit] of [
+		['compileFiles', (file) => file],
+		['compileProject', relative],
+	]) {
+		const build = (fields) =>
+			kind === 'compileFiles' ? c.compileFiles([a, l], select(...fields)) : c.compileProject(select(...fields))
+		const { evm } = build(['evm.bytecode.object', 'evm.deployedBytecode.object']).artifactsJson.contracts[a].A
+		const expected = (kind === 'compileFiles' ? files : project)[0]
+		for (const code of [evm.bytecode, evm.deployedBytecode]) {
+			assert.deepEqual(code.object.match(/__\$[\da-f]{34}\$__/g), [expected])
+			assert.deepEqual(code.linkReferences, {})
+		}
+		const out = build(['storageLayout'])
+		for (const layout of [out.artifacts[a].contracts.A.storageLayout, out.artifactsJson.contracts[a].A.storageLayout]) {
+			const members = Object.values(layout.types).flatMap((type) => type.members ?? [])
+			assert.deepEqual(
+				[...layout.storage, ...members].map((slot) => slot.contract),
+				[unit(a) + ':A', unit(a) + ':A'],
+			)
+		}
+	}
 	// Inline sources also keep the unit name that solc received.
 	const inline = Compiler.fromRoot(root, { slashPaths: false }).compileSource(
 		'library L { function f() external pure returns(uint){return 1;} } contract A { function f() external pure returns(uint){return L.f();} }',
@@ -2817,6 +2844,76 @@ test('library relocations and AST paths agree with the names of each build kind'
 	assert.equal(relative(file), inline.sources[file].ast.absolutePath)
 	assert.deepEqual(Object.keys(inline.contracts[file].A.evm.bytecode.linkReferences), [relative(file)])
 	assert.notEqual(project[0], files[0])
+})
+
+test('solc 0.4.26 placeholders follow the published library names', {
+	skip: !Compiler.isSolcVersionInstalled('0.4.26'),
+}, (t) => {
+	const root = workspace(t),
+		a = join(root, 'contracts/A.sol'),
+		l = join(root, 'contracts/L.sol')
+	mkdirSync(join(root, 'contracts'))
+	writeFileSync(l, 'library L { function f() external pure returns(uint){return 1;} }')
+	writeFileSync(a, 'import "./L.sol";contract A{function f()external pure returns(uint){return L.f();}}')
+	const c = Compiler.fromHardhatRoot(root, { solcVersion: '0.4.26', slashPaths: false, cacheEnabled: false })
+	const label = (name) => ('__' + name.slice(0, 36)).padEnd(40, '_')
+	for (const fields of [['evm.bytecode'], ['evm.bytecode.object']]) {
+		const opts = { solcSettings: { outputSelection: { '*': { '*': fields } } } }
+		for (const [out, name] of [
+			[c.compileFiles([a, l], opts), l + ':L'],
+			[c.compileProject(opts), 'contracts/L.sol:L'],
+		]) {
+			assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+			assert.deepEqual(out.artifactsJson.contracts[a].A.evm.bytecode.object.match(/__.{38}/g), [label(name)])
+			assert.equal(out.artifacts[a].contracts.A.creationBytecode, null)
+		}
+	}
+})
+
+test('Windows publishes drive paths and accepts native paths in settings', {
+	skip: process.platform !== 'win32',
+}, (t) => {
+	const dir = workspace(t),
+		root = join(dir, 'app'),
+		deps = join(dir, 'deps'),
+		a = join(root, 'contracts', 'A.sol'),
+		l = join(deps, 'L.sol')
+	mkdirSync(join(root, 'contracts'), { recursive: true })
+	mkdirSync(deps)
+	const library = 'library L { function f() external pure returns(uint){return 1;} }'
+	const body = '; contract A { uint x; function f() external pure returns(uint){return L.f();} }'
+	writeFileSync(l, library)
+	writeFileSync(a, 'import "' + l.replaceAll('\\', '/') + '"' + body)
+	const outputSelection = { '*': { '*': ['evm.bytecode', 'storageLayout'], '': ['ast'] } }
+	const options = { slashPaths: false, cacheEnabled: false, allowPaths: [deps], solcSettings: { outputSelection } }
+	const project = Compiler.fromHardhatRoot(root, options)
+	for (const out of [project.compileProject(), project.compileContract('A'), project.compileFiles([a])]) {
+		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+		const raw = out.artifactsJson
+		assert.doesNotMatch(JSON.stringify(raw), /@drive/)
+		assert.deepEqual(Object.keys(raw.contracts[a].A.evm.bytecode.linkReferences), [l])
+		const directive = raw.sources[a].ast.nodes.find((node) => node.nodeType === 'ImportDirective')
+		assert.equal(directive.absolutePath, l)
+	}
+	writeFileSync(l, 'library L {')
+	const failed = project.compileProject()
+	assert.equal(failed.hasCompilerErrors(), true)
+	assert.doesNotMatch(JSON.stringify([failed.errors, failed.artifactsJson]), /@drive/)
+
+	// Without a project layout, sources, settings and remappings share a name.
+	writeFileSync(l, library)
+	writeFileSync(a, 'import "pkg/L.sol"' + body)
+	const address = '12'.repeat(20)
+	const out = Compiler.fromRoot(root, { slashPaths: false, cacheEnabled: false }).compileFiles(['\\\\?\\' + a, l], {
+		remappings: ['pkg/=' + deps + '\\'],
+		solcSettings: {
+			libraries: { [l]: { L: '0x' + address } },
+			outputSelection: { [a]: { A: ['abi', 'evm.bytecode.object'] } },
+		},
+	})
+	assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+	assert.deepEqual(Object.keys(out.artifactsJson.contracts), [a])
+	assert.ok(out.artifacts[a].contracts.A.creationBytecode.hex.includes(address))
 })
 
 test('external inventory closures retain explicit files behind callback imports', (t) => {

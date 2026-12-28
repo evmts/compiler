@@ -8,6 +8,7 @@ install_solc() {
   printf '%s  %s\n' "$checksum" "$binary" | sha256sum --check
   chmod +x "$binary"
 }
+install_solc 0.4.26 4563c3fc 5d577b3f7918dd735ab157e2f37a21d06c90469f13868359874f15184f2fa4d0
 install_solc 0.5.17 d19bba13 c35ce7a4d3ffa5747c178b1e24c8541b2e5d8a82c1db3719eb4433a1f19e16f3
 install_solc 0.6.8 0bbfe453 9f76167c78635cd048ca30e75d9dade57ea6f0d03b83384d640d5da38e8c580d
 install_solc 0.6.12 27d51765 f6cb519b01dabc61cab4c184a3db11aa591d18151e362fcae850e42cffdfb09a

@@ -1495,6 +1495,62 @@ fn settingsFor(self: Project, scratch: Allocator, settings: Input.Settings, sele
     return .{ .json = try std.json.Stringify.valueAlloc(scratch, obj, .{}), .remapping_format = settings.remapping_format };
 }
 
+/// Without a project layout solc receives plain absolute names. It joins
+/// relative imports with forward slashes only, so Windows files and the
+/// settings that refer to them must share that spelling.
+pub fn slashName(a: Allocator, file: String) !String {
+    const name = if (extendedDrive(file)) file[4..] else file;
+    return if (std.mem.findScalar(u8, name, '\\') == null) name else std.mem.replaceOwned(u8, a, name, "\\", "/");
+}
+
+pub fn slashSettings(a: Allocator, settings: Input.Settings) !Input.Settings {
+    if (settings.json == null) {
+        const rules = settings.remappings orelse return settings;
+        const slashed = try a.alloc(String, rules.len);
+        for (rules, slashed) |rule, *out| out.* = try slashRule(a, rule);
+        var result = settings;
+        result.remappings = slashed;
+        return result;
+    }
+    var obj = try settings.standardObject(a);
+    if (obj.object.getPtr("remappings")) |rules| if (rules.* == .array) {
+        for (rules.array.items) |*rule| if (rule.* == .string) {
+            rule.string = try slashRule(a, rule.string);
+        };
+    };
+    for ([_]String{ "libraries", "outputSelection", "modelChecker" }) |key| {
+        const files = keyedFiles(&obj, key) orelse continue;
+        var mapped: std.json.Value = .{ .object = .empty };
+        for (files.object.keys(), files.object.values()) |name, entry| {
+            const unit = try slashName(a, name);
+            if (std.mem.eql(u8, unit, name)) try mapped.object.put(a, name, entry) else try addAlias(a, &mapped, files.*, unit, entry);
+        }
+        files.* = mapped;
+    }
+    return .{ .json = try std.json.Stringify.valueAlloc(a, obj, .{}), .remapping_format = settings.remapping_format };
+}
+
+fn slashRule(a: Allocator, rule: String) !String {
+    const equal = std.mem.findScalar(u8, rule, '=') orelse return rule;
+    return std.mem.concat(a, u8, &.{ try slashName(a, rule[0..equal]), "=", try slashName(a, rule[equal + 1 ..]) });
+}
+
+test "standalone Windows settings use the same names as their sources" {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try t.expectEqualStrings("C:/dir/A.sol", try slashName(a, "\\\\?\\C:\\dir\\A.sol"));
+    try t.expectEqualStrings("//host/share/A.sol", try slashName(a, "\\\\host\\share\\A.sol"));
+    const actual = try slashSettings(a, .{ .json =
+        \\{"remappings":["pkg/=C:\\deps\\"],"libraries":{"C:\\dir\\L.sol":{"L":"0x1"},"C:/dir/M.sol":{"M":"0x2"},"C:\\dir\\M.sol":{"M":"0x3"}},
+        \\"outputSelection":{"*":{"*":["abi"]},"\\\\?\\C:\\dir\\A.sol":{"A":["ir"]}},"modelChecker":{"contracts":{"C:\\dir\\A.sol":["A"]}}}
+    });
+    try t.expectEqualStrings(
+        \\{"remappings":["pkg/=C:/deps/"],"libraries":{"C:/dir/L.sol":{"L":"0x1"},"C:/dir/M.sol":{"M":"0x2"}},"outputSelection":{"*":{"*":["abi"]},"C:/dir/A.sol":{"A":["ir"]}},"modelChecker":{"contracts":{"C:/dir/A.sol":["A"]}}}
+    , actual.json.?);
+}
+
 fn keyedFiles(settings: *std.json.Value, key: String) ?*std.json.Value {
     const field = settings.object.getPtr(key) orelse return null;
     if (field.* != .object) return null;
