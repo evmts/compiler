@@ -147,6 +147,9 @@ admission bounds. It also proves exact file comparison for arbitrary read
 boundaries. For importers under the project root, the remapping model
 shows that removing shadowed global rules preserves the winning match.
 It assumes project-relative prefixes and the original order for tie breaking.
+The separate import alias model assumes one alias for each observed importer
+and spelling. It proves that the exact alias beats earlier configured rules
+and that a shorter matching alias cannot change the selected target.
 Z3 checks selected artifact restoration after a cache hit,
 preservation of unrelated files, 64-bit capacity arithmetic and ASCII nibble
 conversion. These models cover selected properties. File digests detect
@@ -297,10 +300,18 @@ span projects, the Node binding keeps all their canonical names absolute.
 The same applies to project inventories with external sources and disk
 requests with absolute import prefixes. The resolver also keeps absolute names
 when a root context must distinguish local sources from allowed external imports.
-In absolute graphs, bare imports through an input directory such as `src/`
-resolve to the same units as relative imports. Explicit remappings have priority.
+For absolute graphs on solc 0.7.3 and later, a parsing pass discovers import
+directives. After applying the configured remappings, the resolver gives
+bare local imports and relative imports of the same file one identity.
+Aliases are scoped to the importing file. Missing, ambiguous and include-only
+imports retain solc's search behavior. Older compilers have no parsing mode
+and retain standard solc import names.
 Project-relative contexts, library addresses and output selections continue
-to apply to the corresponding local units.
+to apply to the corresponding local units. On Windows, the disk resolver
+encodes a drive prefix such as `C:/` as `/@drive/C/` in absolute standard
+JSON units and remapping rules. This keeps the drive colon distinct from
+solc's context delimiter. File operations and the Node artifact paths
+use the original drive. Set `slashPaths: false` for Windows separators.
 An absolute import of a supplied project unit resolves to that unit, including
 when a remapping produced the absolute name. Disk builds with relative
 unit names translate project contexts into the same relative coordinates.

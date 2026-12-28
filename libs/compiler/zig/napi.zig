@@ -107,7 +107,7 @@ const Session = struct {
                 session.init_options.version = try tevm.Solc.releaseVersion(v);
                 if (project.solc_version != null) project.solc_version = session.init_options.version;
             } else session.init_options.version = project.solc_version orelse "0.8.30";
-            if (options.svm != null and options.cache) session.compiler.options.cache_dir = try std.fs.path.join(a, &.{ project.paths.root, ".tevm/cache/zig-v1" });
+            if (options.svm != null and options.cache) session.compiler.options.cache_dir = try std.fs.path.join(a, &.{ project.paths.root, ".tevm", "cache", "zig-v1" });
             if (options.paths.include.len + options.paths.allow.len + options.paths.libraries.len != 0) {
                 session.compiler.options = try project.resolverOptions(a, session.compiler.options);
             }
@@ -212,7 +212,7 @@ fn compileInputs(s: *Session, a: Allocator, language: tevm.Language, sources: []
     const compiler = &s.compiler;
     const settings = if (language == .solidity and s.project != null and s.project.?.layout != .synthetic)
         switch (kind) {
-            .files => try s.project.?.diskSettings(a, supplied, sources),
+            .files => try s.project.?.resolveDiskImports(a, compiler, sources, try s.project.?.diskSettings(a, supplied, sources)),
             .inline_source => try s.project.?.fileSettings(a, supplied),
             .virtual => supplied,
         }
@@ -265,7 +265,7 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
             if (use_virtual) {
                 const content = sources[0].content;
                 const path = try tevm.Project.virtualSourcePath(a, content);
-                virtual = try std.fs.path.join(a, &.{ project.?.paths.root, path });
+                virtual = try std.fs.path.join(a, &.{ project.?.paths.virtual_sources.?, std.fs.path.basename(path) });
                 sources = &.{.{ .path = path, .content = content }};
             }
             if (req.op == .files) sources = try loadFiles(a, compiler.io, req, &language, project);

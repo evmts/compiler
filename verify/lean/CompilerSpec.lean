@@ -427,3 +427,55 @@ theorem priority_preserved (rules : List Rule) (a b : Rule) (s : List UInt8)
   omega
 
 end RootRemapping
+
+namespace ImportAlias
+
+open RootRemapping
+
+-- Aliases follow the configured rules. The table contains one entry per
+-- observed (importer, spelling) pair. solc compares context length, then
+-- prefix length, then position in the remapping list.
+structure Entry where
+  importer : List UInt8
+  spelling : List UInt8
+  target : List UInt8
+  position : Nat
+
+def applicable (e input : Entry) :=
+  covers e.importer input.importer ∧ covers e.spelling input.spelling
+
+def asRule (e : Entry) : Rule :=
+  ⟨e.importer.length, e.spelling, e.position⟩
+
+theorem prefixBound (p s : List UInt8) (h : covers p s) :
+    p.length ≤ s.length ∧ (p.length = s.length → p = s) := by
+  obtain ⟨tail, rfl⟩ := h
+  constructor
+  · simp
+  · intro length
+    simp at length
+    simp [length]
+
+theorem configured_loses (alias configured : Entry)
+    (hit : applicable configured alias)
+    (later : configured.position < alias.position) :
+    outranks (asRule alias) (asRule configured) := by
+  have hc := (prefixBound _ _ hit.1).1
+  have hp := (prefixBound _ _ hit.2).1
+  simp only [outranks, preferred, asRule]
+  omega
+
+-- The exact alias for a known edge shields it from any shorter alias,
+-- including aliases of other files whose names prefix this importer's.
+theorem winner_target (alias candidate : Entry)
+    (hit : applicable candidate alias)
+    (unique : candidate.importer = alias.importer →
+      candidate.spelling = alias.spelling → candidate.target = alias.target)
+    (wins : ¬ outranks (asRule alias) (asRule candidate)) :
+    candidate.target = alias.target := by
+  obtain ⟨hc, ec⟩ := prefixBound _ _ hit.1
+  obtain ⟨hp, ep⟩ := prefixBound _ _ hit.2
+  simp only [outranks, preferred, asRule] at wins
+  exact unique (ec (by omega)) (ep (by omega))
+
+end ImportAlias

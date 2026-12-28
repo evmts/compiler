@@ -94,7 +94,14 @@ function enumValue(value, name, choices) {
 	return normalized
 }
 
-function compilerOptions(opts = {}) {
+function optionsObject(opts) {
+	if (opts == null) return {}
+	if (typeof opts !== 'object') throw new TypeError('Compiler options must be an object or undefined/null.')
+	return opts
+}
+
+function compilerOptions(opts) {
+	opts = optionsObject(opts)
 	if (opts.language == null && opts.loggingLevel == null && opts.vyperSettings == null) return opts
 	const { language, loggingLevel, vyperSettings } = opts
 	return present({
@@ -114,9 +121,10 @@ const severityLevel = { error: 0, warning: 1, info: 2, information: 2 }
 function checkOptions(opts) {
 	if (opts.compilerSeverity != null && !Object.hasOwn(severityLevel, opts.compilerSeverity.toLowerCase()))
 		throw new Error(`Unsupported compiler severity filter "${opts.compilerSeverity}"`)
-	if (opts.remappings != null) {
-		if (!Array.isArray(opts.remappings)) throw new TypeError('Expected a remapping array.')
-		for (const rule of opts.remappings) {
+	for (const rules of [opts.remappings, opts.solcSettings?.remappings]) {
+		if (rules === undefined) continue
+		if (!Array.isArray(rules)) throw new TypeError('Expected a remapping array.')
+		for (const rule of rules) {
 			const split = typeof rule === 'string' ? rule.indexOf('=') : -1
 			if (split <= 0 || !rule.slice(0, split).split(':').at(-1).trim() || !rule.slice(split + 1).trim())
 				throw new TypeError(`Invalid remapping "${rule}"`)
@@ -293,16 +301,16 @@ function settings(opts, language, { requireAst = false, withMetadata = false, vi
 function selectsInput(selection, req, root) {
 	if (Object.hasOwn(selection, '*')) return true
 	if (req.op === 'compile') return req.sources.some(({ path }) => Object.hasOwn(selection, path))
-	const names = new Set(Object.keys(selection).map((name) => resolve(root, name)))
-	return req.files.some((file) => {
-		if (names.has(resolve(file))) return true
+	const canonical = (file) => {
 		try {
-			return names.has(require('node:fs').realpathSync(file))
+			return require('node:fs').realpathSync(file)
 		} catch {
 			// Let the native file loader report missing or unreadable inputs.
-			return false
+			return resolve(file)
 		}
-	})
+	}
+	const names = new Set(req.files.map(canonical))
+	return Object.keys(selection).some((name) => names.has(canonical(resolve(root, name))))
 }
 
 let contractLogging
@@ -554,14 +562,15 @@ class Ast {
 	#options
 	#session
 	#unit
-	constructor(opts = {}) {
+	constructor(opts) {
+		opts = optionsObject(opts)
 		checkAstLanguage(opts)
 		this.#options = clone(opts)
 		this.#session = open(opts)
 		this.#defaults = { options: this.#options, session: this.#session }
 	}
 	#edit(op, request, opts) {
-		checkOptions(opts ?? {})
+		checkOptions(optionsObject(opts))
 		if (op !== 'parse' && !this.#unit) throw new Error('Ast has no target AST. Call from_source first.')
 		const parse = op === 'parse'
 		const base = parse ? this.#defaults.options : this.#options
@@ -607,7 +616,8 @@ class Ast {
 		const ast = typeof fragment !== 'string'
 		return this.#edit('shadow', { target: ast ? JSON.stringify(fragment) : fragment, fragment_ast: ast }, opts)
 	}
-	injectShadowAtEdges(target, opts = {}) {
+	injectShadowAtEdges(target, opts) {
+		opts = optionsObject(opts)
 		const list = (value) => (value == null ? [] : Array.isArray(value) ? value : [value])
 		return this.#edit('edges', { target, before: list(opts.before), after: list(opts.after) }, opts)
 	}
@@ -741,7 +751,7 @@ function checkContractOutput(value) {
 			(param) =>
 				record(param) &&
 				isString(param.type) &&
-				/^[A-Za-z_$][\w$]*(?:\[\d*\])*$/.test(param.type) &&
+				/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?(?:\[\d*\])*$/.test(param.type) &&
 				(!param.components?.length || /^tuple(?:\[\d*\])*$/.test(param.type)) &&
 				(param.name == null || isString(param.name)) &&
 				(param.internalType == null || isString(param.internalType)) &&
@@ -864,11 +874,11 @@ function checkContractOutput(value) {
 }
 
 function importedAbi(abi) {
-	const parameter = (p, event = false) => ({
+	const parameter = ({ components, ...p }, event = false) => ({
 		...p,
 		name: p.name ?? '',
 		...(event ? { indexed: p.indexed ?? false } : {}),
-		...(p.components ? { components: p.components.map((c) => parameter(c)) } : {}),
+		...(components?.length ? { components: components.map((c) => parameter(c)) } : {}),
 	})
 	return abi.map((item) => {
 		const entry = { ...item }
@@ -1011,7 +1021,13 @@ function diagnostic({ type, errorCode, ...rest }) {
 	return present({ ...rest, errorType: type, errorCode: errorCode == null ? undefined : Number(errorCode) })
 }
 
+function displayPath(file, slashPaths) {
+	if (process.platform !== 'win32') return file
+	return slashPaths === false ? file.replaceAll('/', '\\') : file.replaceAll('\\', '/')
+}
+
 function projectSource(paths, name, slashPaths) {
+	if (process.platform === 'win32') name = name.replace(/^\/@drive\/([A-Za-z])\//, '$1:/')
 	// Import callbacks return logical source names even for files loaded
 	// from an include directory. Follow the same base and include order.
 	let file = resolve(paths.root, name)
@@ -1025,7 +1041,7 @@ function projectSource(paths, name, slashPaths) {
 			}
 		}
 	}
-	return slashPaths !== false && process.platform === 'win32' ? file.replaceAll('\\', '/') : file
+	return displayPath(file, slashPaths)
 }
 
 class CompileOutput {
@@ -1041,7 +1057,8 @@ class CompileOutput {
 			this.#diagnostics = response.#diagnostics
 			return
 		}
-		const { raw = {}, selected, cacheHit, project, virtual, language } = response
+		const { raw = {}, selected, cacheHit, project, language } = response
+		const virtual = response.virtual && displayPath(response.virtual, opts.slashPaths)
 		const vyper = (language ?? opts.language) === 'vyper'
 		const sourcePathFor = (path) => {
 			if (virtual && path === response.virtualKey) return virtual

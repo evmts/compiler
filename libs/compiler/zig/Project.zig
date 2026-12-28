@@ -340,7 +340,7 @@ fn latestBuildInfo(a: Allocator, io: Io, folder: String) !?BuildInfo {
 
 fn resolve(a: Allocator, base: String, value: String) !String {
     if (value.len == 0 or std.mem.findScalar(u8, value, 0) != null) return error.InvalidPath;
-    return path.resolveAlloc(a, &.{ base, value });
+    return path.resolveAlloc(a, &.{ base, try nativeFile(a, value) });
 }
 
 fn resolveAll(a: Allocator, root: String, paths: []const String, with_root: bool) ![]const String {
@@ -567,6 +567,7 @@ pub fn resolverOptions(self: Project, a: Allocator, base: Options) !Options {
 const tree = @import("ast/tree.zig");
 const Dependency = struct { source: Input.Source, physical: String };
 const Selection = struct {
+    absolute_graph: bool = false,
     files: []const String = &.{},
     dependency: ?Dependency = null,
     entry: ?String = null,
@@ -575,14 +576,17 @@ const Selection = struct {
 // solc 0.8.4 emits only "file" in parsing mode. Derive the logical
 // unit name using Solidity's relative paths and longest matching remapping.
 // Newer compilers resolve this themselves, including context prefixes.
+fn importSpelling(a: Allocator, parent: String, raw: String) !String {
+    if (std.mem.startsWith(u8, raw, "./") or std.mem.startsWith(u8, raw, "../"))
+        return path.resolveAllocPosix(a, &.{ path.dirnamePosix(parent) orelse ".", raw });
+    return raw;
+}
+
 fn importName(a: Allocator, node: std.json.Value, parent: String, mappings: []const String) !String {
     const key = tree.text(node, "absolutePath");
     if (key.len != 0) return key;
     const raw = tree.text(node, "file");
-    const logical = if (std.mem.startsWith(u8, raw, "./") or std.mem.startsWith(u8, raw, "../"))
-        try path.resolveAllocPosix(a, &.{ path.dirnamePosix(parent) orelse ".", raw })
-    else
-        raw;
+    const logical = try importSpelling(a, parent, raw);
     var longest_context: usize = 0;
     var longest_prefix: usize = 0;
     var replacement: ?String = null;
@@ -672,7 +676,7 @@ fn dependencyPath(self: Project, a: Allocator, search: []const String, allowed: 
     if (std.mem.findScalar(u8, key, 0) != null) return null;
     var match: ?String = null;
     for (search) |base| {
-        const file = try path.resolveAlloc(a, &.{ base, key });
+        const file = try resolve(a, base, key);
         const physical = Dir.cwd().realPathFileAlloc(self.io, file, a) catch |err| switch (err) {
             error.FileNotFound, error.NotDir, error.AccessDenied => continue,
             else => return err,
@@ -696,6 +700,34 @@ fn dependency(self: Project, a: Allocator, search: []const String, allowed: []co
     const content = try Dir.cwd().readFileAlloc(self.io, file, a, .limited(remaining.*));
     remaining.* -= content.len;
     return .{ .source = .{ .path = key, .content = content }, .physical = file };
+}
+
+fn parseBatch(a: Allocator, parser: anytype, batch: *std.ArrayList(Input.Source), parse: Input.Settings, excluded: *bool) !Output {
+    var parsed = try parser.compileSources(.solidity, batch.items, parse);
+    errdefer parsed.deinit();
+    // A single parser error suppresses every AST in a solc response.
+    // Retry with the surviving units and retain the original graph for
+    // a diagnostic build when no matching declaration can be found.
+    while (parsed.hasCompilerErrors()) {
+        excluded.* = true;
+        var broken: std.StringHashMapUnmanaged(void) = .empty;
+        for (parsed.diagnostics) |d| {
+            if (d.severity != .@"error") continue;
+            if (d.source_location) |loc| try broken.put(a, tree.text(loc, "file"), {});
+        }
+        var count: usize = 0;
+        for (batch.items) |src| {
+            if (broken.contains(src.path)) continue;
+            batch.items[count] = src;
+            count += 1;
+        }
+        if (count == 0 or count == batch.items.len) break;
+        batch.shrinkRetainingCapacity(count);
+        var retry = try parser.compileSources(.solidity, batch.items, parse);
+        std.mem.swap(Output, &parsed, &retry);
+        retry.deinit();
+    }
+    return parsed;
 }
 
 fn importedContract(self: Project, a: Allocator, parser: anytype, units: Output, files: []const String, name: String, parse: Input.Settings, selected: ?String, excluded: *bool) !?Dependency {
@@ -724,30 +756,8 @@ fn importedContract(self: Project, a: Allocator, parser: anytype, units: Output,
         }
         pending.clearRetainingCapacity();
         if (batch.items.len == 0) break;
-        var parsed = try parser.compileSources(.solidity, batch.items, parse);
+        var parsed = try parseBatch(a, parser, &batch, parse, excluded);
         defer parsed.deinit();
-        // A single parser error suppresses every AST in a solc response.
-        // Retry with the surviving units and retain the original graph for
-        // a diagnostic build when no matching declaration can be found.
-        while (parsed.hasCompilerErrors()) {
-            excluded.* = true;
-            var broken: std.StringHashMapUnmanaged(void) = .empty;
-            for (parsed.diagnostics) |d| {
-                if (d.severity != .@"error") continue;
-                if (d.source_location) |loc| try broken.put(a, tree.text(loc, "file"), {});
-            }
-            var count: usize = 0;
-            for (batch.items) |src| {
-                if (broken.contains(src.path)) continue;
-                batch.items[count] = src;
-                count += 1;
-            }
-            if (count == 0 or count == batch.items.len) break;
-            batch.shrinkRetainingCapacity(count);
-            var retry = try parser.compileSources(.solidity, batch.items, parse);
-            std.mem.swap(Output, &parsed, &retry);
-            retry.deinit();
-        }
         for (batch.items) |source| {
             const unit = parsed.ast(source.path) orelse continue;
             try collectImports(a, unit, source.path, parse.remappings orelse &.{}, &pending, &seen);
@@ -787,7 +797,7 @@ fn selectFiles(self: Project, a: Allocator, compiler: anytype, root: Dir, files:
         .{ .ignore_unknown_fields = true },
     )).remappings else settings.remappings orelse &.{};
     const parse: Input.Settings = .{ .parse_only = true, .remappings = mappings, .remapping_format = settings.remapping_format };
-    var units = try parser.compileFiles(root, files, parse);
+    var units = try parseInventory(&parser, root, files, parse);
     defer units.deinit();
     // Some older compilers resolve imports even during discovery.
     // Retry with the project search paths before excluding broken files.
@@ -795,7 +805,7 @@ fn selectFiles(self: Project, a: Allocator, compiler: anytype, root: Dir, files:
         for (units.diagnostics) |d| {
             if (d.missingImport() == null) continue;
             parser.options = try self.resolverOptions(a, options);
-            var resolved = try parser.compileFiles(root, files, parse);
+            var resolved = try parseInventory(&parser, root, files, parse);
             std.mem.swap(Output, &units, &resolved);
             resolved.deinit();
             break;
@@ -815,7 +825,7 @@ fn selectFiles(self: Project, a: Allocator, compiler: anytype, root: Dir, files:
             try valid.append(a, file);
         };
         if (valid.items.len == 0 or valid.items.len == files.len) return .{ .files = files };
-        var retry = try parser.compileFiles(root, valid.items, parse);
+        var retry = try parseInventory(&parser, root, valid.items, parse);
         std.mem.swap(Output, &units, &retry);
         retry.deinit();
         if (units.hasCompilerErrors()) return .{ .files = files };
@@ -864,13 +874,12 @@ pub fn compileProject(self: Project, compiler: anytype, overrides: Input.Setting
 /// Convert a canonical file path into a solc source unit name. The result
 /// borrows from file on Unix and from the caller's scratch arena on Windows.
 pub fn sourceName(self: Project, scratch: Allocator, file: String) !String {
-    const dir = self.paths.root;
-    const name = if (std.mem.startsWith(u8, file, dir) and file.len > dir.len and
-        (path.isSep(dir[dir.len - 1]) or path.isSep(file[dir.len])))
-        std.mem.trimStart(u8, file[dir.len..], path.sep_str)
-    else
-        file;
-    return portableName(scratch, name);
+    const root = try portableName(scratch, self.paths.root);
+    const unit = try portableName(scratch, file);
+    if (std.mem.startsWith(u8, unit, root) and unit.len > root.len and
+        (root[root.len - 1] == '/' or unit[root.len] == '/'))
+        return std.mem.trimStart(u8, unit[root.len..], "/");
+    return unit;
 }
 
 fn addAlias(a: Allocator, mapped: *std.json.Value, files: std.json.Value, alias: String, entry: std.json.Value) !void {
@@ -879,11 +888,92 @@ fn addAlias(a: Allocator, mapped: *std.json.Value, files: std.json.Value, alias:
     if (!slot.found_existing) slot.value_ptr.* = entry;
 }
 
-fn portableName(scratch: Allocator, name: String) !String {
-    if (path.sep == '/') return name;
-    const normalized = try scratch.dupe(u8, name);
-    std.mem.replaceScalar(u8, normalized, path.sep, '/');
+// solc uses ':' to separate an importer's context from the prefix.
+// Use reversible, slash-separated unit names inside the disk graph.
+// A drive colon in an absolute context would select the wrong rule.
+const drive_prefix = "/@drive/";
+
+fn drivePath(name: String) bool {
+    return name.len >= 3 and std.ascii.isAlphabetic(name[0]) and name[1] == ':' and (name[2] == '/' or name[2] == '\\');
+}
+
+fn windowsUnit(a: Allocator, file: String) !String {
+    const name = if (std.mem.startsWith(u8, file, "\\\\?\\") and drivePath(file[4..])) file[4..] else file;
+    const normalized = if (drivePath(name)) try std.mem.concat(a, u8, &.{ drive_prefix, name[0..1], name[2..] }) else if (std.mem.findScalar(u8, name, '\\') != null) try a.dupe(u8, name) else return name;
+    std.mem.replaceScalar(u8, normalized, '\\', '/');
     return normalized;
+}
+
+fn windowsFile(a: Allocator, unit: String) !String {
+    if (!std.mem.startsWith(u8, unit, drive_prefix)) return unit;
+    const tail = unit[drive_prefix.len..];
+    if (tail.len < 2 or !std.ascii.isAlphabetic(tail[0]) or tail[1] != '/') return unit;
+    const file = try std.mem.concat(a, u8, &.{ tail[0..1], ":", tail[1..] });
+    std.mem.replaceScalar(u8, file, '/', '\\');
+    return file;
+}
+
+fn nativeFile(a: Allocator, unit: String) !String {
+    return if (path.sep == '/') unit else windowsFile(a, unit);
+}
+
+fn portableName(scratch: Allocator, name: String) !String {
+    return if (path.sep == '/') name else windowsUnit(scratch, name);
+}
+
+fn windowsRule(a: Allocator, rule: String) !String {
+    const equal = std.mem.findScalar(u8, rule, '=') orelse return rule;
+    const lhs = rule[0..equal];
+    const rhs = try windowsUnit(a, rule[equal + 1 ..]);
+    const start: usize = if (drivePath(lhs)) 2 else 0;
+    if (std.mem.findScalar(u8, lhs[start..], ':')) |offset| {
+        const colon = start + offset;
+        return std.mem.concat(a, u8, &.{ try windowsUnit(a, lhs[0..colon]), ":", try windowsUnit(a, lhs[colon + 1 ..]), "=", rhs });
+    }
+    return std.mem.concat(a, u8, &.{ try windowsUnit(a, lhs), "=", rhs });
+}
+
+fn graphRule(a: Allocator, raw: String) !String {
+    return if (path.sep == '/') raw else windowsRule(a, raw);
+}
+
+fn absoluteNames(a: Allocator, files: []const String) ![]const String {
+    if (path.sep == '/') return files;
+    const names = try a.alloc(String, files.len);
+    for (files, names) |file, *name| name.* = try windowsUnit(a, file);
+    return names;
+}
+
+fn readUnits(a: Allocator, compiler: anytype, root: Dir, names: []const String) ![]const Input.Source {
+    if (path.sep == '/') return compiler.readFiles(a, root, names, .solidity);
+    const files = try a.alloc(String, names.len);
+    for (names, files) |name, *file| file.* = try windowsFile(a, name);
+    const sources = try compiler.readFiles(a, root, files, .solidity);
+    const units = try a.dupe(Input.Source, sources);
+    for (units, names) |*unit, name| unit.path = name;
+    return units;
+}
+
+fn parseInventory(parser: anytype, root: Dir, names: []const String, settings: Input.Settings) !Output {
+    if (path.sep == '/') return parser.compileFiles(root, names, settings);
+    var scratch: std.heap.ArenaAllocator = .init(parser.allocator);
+    defer scratch.deinit();
+    return parser.compileSources(.solidity, try readUnits(scratch.allocator(), parser, root, names), settings);
+}
+
+test "Windows disk units keep drive letters out of solc remapping contexts" {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const unit = try windowsUnit(a, "C:\\proj/src\\A.sol");
+    try t.expectEqualStrings("/@drive/C/proj/src/A.sol", unit);
+    try t.expectEqualStrings("C:\\proj\\src\\A.sol", try windowsFile(a, unit));
+    try t.expectEqualStrings(unit, try windowsUnit(a, "\\\\?\\C:\\proj\\src\\A.sol"));
+    try t.expectEqualStrings("/@drive/D/deps/A.sol", try windowsUnit(a, "D:/deps/A.sol"));
+    try t.expectEqualStrings("/@drive/C/proj/src/:pkg/=/@drive/D/deps/", try windowsRule(a, "C:\\proj/src/:pkg/=D:/deps/"));
+    try t.expectEqualStrings("pkg/=/@drive/C/proj/src/", try windowsRule(a, "pkg/=C:/proj/src/"));
+    try t.expectEqualStrings("/@drive/C/pkg/=/@drive/D/src/", try windowsRule(a, "C:/pkg/=D:\\src\\"));
 }
 
 /// Settings keyed by a filename use the same source identity as solc input.
@@ -903,18 +993,21 @@ fn requestedRemappings(a: Allocator, settings: Input.Settings) ![]const String {
 /// Shortening the former would conflate rules and can even erase a prefix
 /// equal to the project root. External sources must keep their contexts.
 pub fn diskNames(self: Project, a: Allocator, files: []const String, settings: Input.Settings) ![]const String {
-    for (try requestedRemappings(a, settings)) |mapping| {
+    const root = try portableName(a, self.paths.root);
+    for (try requestedRemappings(a, settings)) |raw| {
+        const mapping = try graphRule(a, raw);
         const equal = std.mem.findScalar(u8, mapping, '=') orelse continue;
         const lhs = mapping[0..equal];
         const prefix = if (std.mem.findScalar(u8, lhs, ':')) |i| lhs[i + 1 ..] else lhs;
-        if (path.isAbsolute(prefix)) return files;
+        if (path.isAbsolute(prefix)) return absoluteNames(a, files);
         // A root-qualified rule cannot be flattened if the resolver may
         // subsequently load an absolute unit outside this project.
         if (std.mem.findScalar(u8, lhs, ':')) |colon| {
-            const context = std.mem.trimEnd(u8, lhs[0..colon], path.sep_str);
-            if (std.mem.eql(u8, context, self.paths.root)) {
-                for ([_][]const String{ self.paths.allowed_paths, self.paths.include_paths, self.paths.libraries }) |dirs| {
-                    for (dirs) |dir| if (!std.mem.eql(u8, dir, self.paths.root) and !within(self.paths.root, dir)) return files;
+            const context = std.mem.trimEnd(u8, lhs[0..colon], "/");
+            if (std.mem.eql(u8, context, root)) {
+                const paths = try self.resolverOptions(a, .{});
+                for ([_][]const String{ paths.allow_paths, paths.include_paths }) |dirs| {
+                    for (dirs) |dir| if (!std.mem.eql(u8, dir, self.paths.root) and !within(self.paths.root, dir)) return absoluteNames(a, files);
                 }
             }
         }
@@ -922,7 +1015,7 @@ pub fn diskNames(self: Project, a: Allocator, files: []const String, settings: I
     const names = try a.alloc(String, files.len);
     for (files, names) |file, *name| {
         name.* = try self.sourceName(a, file);
-        if (path.isAbsolute(name.*)) return files;
+        if (path.isAbsolute(name.*)) return absoluteNames(a, files);
     }
     return names;
 }
@@ -932,10 +1025,12 @@ pub fn diskNames(self: Project, a: Allocator, files: []const String, settings: I
 fn relativeRemappings(self: Project, a: Allocator, settings: Input.Settings) !Input.Settings {
     const requested = try requestedRemappings(a, settings);
     if (requested.len == 0) return settings;
+    const root = try portableName(a, self.paths.root);
     const mappings = try a.alloc(String, requested.len);
     var changed = false;
     for (requested, mappings) |raw, *rule| {
-        rule.* = if (settings.remapping_format == .solc) raw else try @import("Compatibility.zig").remapping(a, raw);
+        const portable = try graphRule(a, raw);
+        rule.* = if (settings.remapping_format == .solc) portable else try @import("Compatibility.zig").remapping(a, portable);
         if (!std.mem.eql(u8, rule.*, raw)) changed = true;
     }
     // solc compares context length before prefix length. A project-root
@@ -947,7 +1042,7 @@ fn relativeRemappings(self: Project, a: Allocator, settings: Input.Settings) !In
         const equal = std.mem.findScalar(u8, mapping, '=') orelse continue;
         const colon = std.mem.findScalar(u8, mapping[0..equal], ':') orelse continue;
         const context = mapping[0..colon];
-        if (context.len == 0 or !std.mem.eql(u8, std.mem.trimEnd(u8, context, path.sep_str), self.paths.root)) continue;
+        if (context.len == 0 or !std.mem.eql(u8, std.mem.trimEnd(u8, context, "/"), root)) continue;
         const prefix = mapping[colon + 1 .. equal];
         if (prefix.len != 0) try scoped.append(a, .{ .length = context.len, .prefix = prefix });
     }
@@ -961,7 +1056,7 @@ fn relativeRemappings(self: Project, a: Allocator, settings: Input.Settings) !In
         const colon = std.mem.findScalar(u8, lhs, ':');
         const context = if (colon) |i| lhs[0..i] else "";
         const prefix = if (colon) |i| lhs[i + 1 ..] else lhs;
-        const local_context = if (std.mem.eql(u8, context, self.paths.root)) "" else try self.sourceName(a, context);
+        const local_context = if (std.mem.eql(u8, context, root)) "" else try self.sourceName(a, context);
         // Normalize the destination without changing rule priority. Inferring
         // an exact prefix from a matching destination would defeat an
         // unrelated longer rule with a different destination.
@@ -1006,47 +1101,120 @@ fn replaceRemappings(a: Allocator, settings: Input.Settings, rules: []const Stri
     return .{ .json = try std.json.Stringify.valueAlloc(a, obj, .{}), .remapping_format = .solc };
 }
 
-// In an absolute graph, ./Base.sol resolves to /root/src/Base.sol.
-// Give the bare src/Base.sol spelling the same identity. Limit fallback
-// prefixes to directories represented by supplied files. Install them
-// before configured rules so an explicit equal-length mapping wins.
-fn absoluteRemappings(self: Project, a: Allocator, settings: Input.Settings, names: []const String) !Input.Settings {
+// Keep configured prefixes and destinations intact. Only contexts
+// naming local importers need a second spelling for an absolute graph.
+fn absoluteRemappings(self: Project, a: Allocator, settings: Input.Settings) !Input.Settings {
+    const requested = try requestedRemappings(a, settings);
+    if (requested.len == 0) return settings;
     const root = try portableName(a, self.paths.root);
     const base = if (std.mem.endsWith(u8, root, "/")) root else try std.mem.concat(a, u8, &.{ root, "/" });
     var translated: std.ArrayList(String) = .empty;
-    var local: std.StringHashMapUnmanaged(void) = .empty;
-    for (names) |name| {
-        const unit = try self.sourceName(a, name);
-        if (path.isAbsolute(unit) or unit.len == 0) continue;
-        const prefix = unit[0..if (std.mem.findScalar(u8, unit, '/')) |slash| slash + 1 else unit.len];
-        if ((try local.getOrPut(a, prefix)).found_existing) continue;
-        try translated.append(a, try std.mem.concat(a, u8, &.{ prefix, "=", base, prefix }));
-    }
-    const requested = try requestedRemappings(a, settings);
-    if (local.count() == 0) return settings;
     for (requested) |raw| {
-        const rule = if (settings.remapping_format == .solc) raw else try @import("Compatibility.zig").remapping(a, raw);
+        const portable = try graphRule(a, raw);
+        const rule = if (settings.remapping_format == .solc) portable else try @import("Compatibility.zig").remapping(a, portable);
         const equal = std.mem.findScalar(u8, rule, '=') orelse return error.InvalidRemapping;
-        const lhs = rule[0..equal];
-        const target = rule[equal + 1 ..];
-        const top = target[0..if (std.mem.findScalar(u8, target, '/')) |slash| slash + 1 else target.len];
-        const suffix = if (local.contains(top)) try std.mem.concat(a, u8, &.{ "=", base, target }) else rule[equal..];
-        try translated.append(a, if (local.contains(top)) try std.mem.concat(a, u8, &.{ lhs, suffix }) else rule);
-        if (std.mem.findScalar(u8, lhs, ':')) |colon| {
-            const context = lhs[0..colon];
+        try translated.append(a, rule);
+        if (std.mem.findScalar(u8, rule[0..equal], ':')) |colon| {
+            const context = rule[0..colon];
             if (context.len != 0 and !path.isAbsolute(context)) {
-                try translated.append(a, try std.mem.concat(a, u8, &.{ base, lhs, suffix }));
+                try translated.append(a, try std.mem.concat(a, u8, &.{ base, rule }));
             }
         }
     }
     return replaceRemappings(a, settings, translated.items);
 }
 
+// A directory prefix inferred from one input can hide an unrelated
+// include-path file. Ask solc for the actual import edges instead. Only
+// qualify a bare name when the supplied inventory or the project root
+// resolves it. An include-only or ambiguous name stays with solc.
+pub fn resolveDiskImports(self: Project, a: Allocator, compiler: anytype, sources: []const Input.Source, settings: Input.Settings) !Input.Settings {
+    if (sources.len == 0 or !path.isAbsolute(sources[0].path)) return settings;
+    if (compiler.options.solc_version) |version| {
+        if (version.order(.{ .major = 0, .minor = 7, .patch = 3 }) == .lt) return settings;
+    }
+    var arena: std.heap.ArenaAllocator = .init(compiler.allocator);
+    defer arena.deinit();
+    const tmp = arena.allocator();
+    var batch: std.ArrayList(Input.Source) = .empty;
+    // Explicit source units outrank filesystem callbacks. A previous
+    // callback lookup (even a successful one) must not mask ambiguity.
+    var seen: std.StringHashMapUnmanaged(bool) = .empty;
+    var remaining: usize = @TypeOf(compiler.*).max_input_bytes;
+    var edge_bytes: usize = @TypeOf(compiler.*).max_input_bytes;
+    for (sources) |src| {
+        remaining -|= src.content.len;
+        try seen.put(tmp, src.path, true);
+        if (std.mem.find(u8, src.content, "import") != null) try batch.append(tmp, src);
+    }
+    if (batch.items.len == 0) return settings;
+    const opts = try self.resolverOptions(tmp, compiler.options);
+    const search = try std.mem.concat(tmp, String, &.{ &.{self.paths.root}, opts.include_paths });
+    const allowed = try std.mem.concat(tmp, String, &.{ search, opts.allow_paths });
+    var options = compiler.options;
+    options.cache_dir = null;
+    options.capture_input = false;
+    var parser = @TypeOf(compiler.*).init(compiler.allocator, compiler.io, options);
+    defer parser.deinit();
+    const rules = try requestedRemappings(tmp, settings);
+    const parse: Input.Settings = .{ .parse_only = true, .remappings = rules, .remapping_format = .solc };
+    var edges: std.json.ArrayHashMap(String) = .{};
+    var changed = false;
+    var excluded = false;
+    var next: std.ArrayList(Input.Source) = .empty;
+    while (batch.items.len != 0) {
+        var parsed = try parseBatch(tmp, &parser, &batch, parse, &excluded);
+        defer parsed.deinit();
+        next.clearRetainingCapacity();
+        for (batch.items) |source| {
+            const unit = parsed.ast(source.path) orelse continue;
+            for ((try tree.list(unit, "nodes")).items) |node| {
+                if (!tree.is(node, "ImportDirective")) continue;
+                const name = try importName(tmp, node, source.path, rules);
+                if (name.len == 0 or std.mem.findScalar(u8, name, 0) != null) continue;
+                var resolved = name;
+                if (!path.isAbsolute(name)) {
+                    const local = try portableName(tmp, try resolve(tmp, self.paths.root, name));
+                    if (seen.get(local) orelse false) {
+                        resolved = local;
+                    } else if (try self.dependencyPath(tmp, search, allowed, name)) |physical| {
+                        if (try self.dependencyPath(tmp, search, allowed, local)) |direct| {
+                            if (std.mem.eql(u8, physical, direct)) resolved = local;
+                        }
+                    }
+                }
+                // Rules are prefixes. Retain longer matching imports and
+                // explicit remap results in the same importing file too.
+                const raw = try importSpelling(tmp, source.path, tree.text(node, "file"));
+                if (raw.len != 0 and std.mem.findScalar(u8, raw, '=') == null and std.mem.findScalar(u8, source.path, '=') == null) {
+                    const size = source.path.len + raw.len + resolved.len + 2;
+                    if (size > edge_bytes) return error.InputTooLarge;
+                    edge_bytes -= size;
+                    const edge = try std.mem.concat(tmp, u8, &.{ source.path, ":", raw });
+                    try edges.map.put(tmp, edge, try tmp.dupe(u8, resolved));
+                    changed = changed or !std.mem.eql(u8, name, resolved);
+                }
+                if (seen.contains(resolved)) continue;
+                const owned = try tmp.dupe(u8, resolved);
+                try seen.put(tmp, owned, false);
+                const dep = try self.dependency(tmp, search, allowed, owned, &remaining) orelse continue;
+                if (std.mem.find(u8, dep.source.content, "import") != null) try next.append(tmp, dep.source);
+            }
+        }
+        std.mem.swap(std.ArrayList(Input.Source), &batch, &next);
+    }
+    if (!changed) return settings;
+    const all = try a.alloc(String, rules.len + edges.map.count());
+    for (rules, all[0..rules.len]) |rule, *out| out.* = try a.dupe(u8, rule);
+    for (edges.map.keys(), edges.map.values(), all[rules.len..]) |edge, resolved, *out| out.* = try std.mem.concat(a, u8, &.{ edge, "=", resolved });
+    return replaceRemappings(a, settings, all);
+}
+
 pub fn diskSettings(self: Project, scratch: Allocator, settings: Input.Settings, sources: []const Input.Source) !Input.Settings {
     if (sources.len == 0 or !path.isAbsolute(sources[0].path)) return self.fileSettings(scratch, try self.relativeRemappings(scratch, settings));
     const names = try scratch.alloc(String, sources.len);
     for (sources, names) |src, *name| name.* = src.path;
-    return self.settingsFor(scratch, try self.absoluteRemappings(scratch, settings, names), .{ .files = names });
+    return self.settingsFor(scratch, try self.absoluteRemappings(scratch, settings), .{ .files = names, .absolute_graph = true });
 }
 
 fn settingsFor(self: Project, scratch: Allocator, settings: Input.Settings, selection: Selection) !Input.Settings {
@@ -1056,7 +1224,7 @@ fn settingsFor(self: Project, scratch: Allocator, settings: Input.Settings, sele
     var search: ?[]const String = null;
     var physical_files: ?[]const String = null;
     var resolved: []const String = undefined;
-    const absolute_graph = selection.files.len != 0 and path.isAbsolute(selection.files[0]);
+    const absolute_graph = selection.absolute_graph;
     for ([_]String{ "libraries", "outputSelection", "modelChecker" }) |key| {
         const files = keyedFiles(&obj, key) orelse continue;
         var mapped: std.json.Value = .{ .object = .empty };
@@ -1080,11 +1248,15 @@ fn settingsFor(self: Project, scratch: Allocator, settings: Input.Settings, sele
                 if (selection.dependency) |dep| {
                     if (std.mem.eql(u8, dep.physical, physical)) break :blk dep.source.path;
                 }
+                const physical_key = try portableName(scratch, physical);
                 for (selection.files) |unit| {
-                    if (std.mem.eql(u8, unit, physical)) break :blk unit;
+                    if (std.mem.eql(u8, unit, physical_key)) break :blk unit;
                 }
-                if (absolute_graph) break :blk name;
                 const absolute = try path.resolveAlloc(scratch, &.{name});
+                const absolute_key = try portableName(scratch, absolute);
+                if (absolute_graph) for (selection.files) |unit| {
+                    if (std.mem.eql(u8, unit, absolute_key)) break :blk unit;
+                };
                 const direct = try self.sourceName(scratch, absolute);
                 for (selection.files) |unit| {
                     if (std.mem.eql(u8, unit, direct)) break :blk direct;
@@ -1105,6 +1277,7 @@ fn settingsFor(self: Project, scratch: Allocator, settings: Input.Settings, sele
                     }
                     if (first) |unit| break :blk unit;
                 }
+                if (absolute_graph) break :blk absolute_key;
                 // Imports keep their logical spelling through a linked package.
                 // A bare name must never shadow a different project input.
                 if (!std.mem.eql(u8, direct, canonical) and !path.isAbsolute(direct)) {
@@ -1350,8 +1523,12 @@ fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings,
     defer root.close(compiler.io);
     const requested = try self.buildSettings(scratch.allocator(), overrides);
     const names = try self.diskNames(scratch.allocator(), files, requested);
-    const defaults = if (path.isAbsolute(names[0])) try self.absoluteRemappings(scratch.allocator(), requested, names) else try self.relativeRemappings(scratch.allocator(), requested);
-    const selection = if (target) |name| try self.selectFiles(scratch.allocator(), compiler, root, names, name, defaults) else Selection{ .files = names };
+    const absolute_sources = if (path.isAbsolute(names[0])) try readUnits(scratch.allocator(), compiler, root, names) else null;
+    const defaults = if (absolute_sources) |initial| try self.resolveDiskImports(scratch.allocator(), compiler, initial, try self.absoluteRemappings(scratch.allocator(), requested)) else try self.relativeRemappings(scratch.allocator(), requested);
+    var selection = if (target) |name| try self.selectFiles(scratch.allocator(), compiler, root, names, name, defaults) else Selection{ .files = names };
+    // Imported targets can have a bare unit name and no inventory of
+    // their own, but their imports still use the parent graph's rules.
+    selection.absolute_graph = absolute_sources != null;
     const settings = try self.settingsFor(scratch.allocator(), defaults, selection);
     if (selection.dependency) |dep| {
         const options = try self.resolverOptions(scratch.allocator(), compiler.options);
@@ -1360,7 +1537,7 @@ fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings,
         return withSelection(try self.compileResolved(scratch.allocator(), &resolver, &.{dep.source}, defaults, settings, .files), selection.entry);
     }
     const selected = selection.files;
-    const units = try compiler.readFiles(scratch.allocator(), root, selected, .solidity);
+    const units = if (absolute_sources != null and target == null) absolute_sources.? else try readUnits(scratch.allocator(), compiler, root, selected);
     if (compiler.options.base_path != null) return withSelection(try self.compileResolved(scratch.allocator(), compiler, units, defaults, settings, .files), selection.entry);
     var result = try compiler.compileSources(.solidity, units, settings);
     // A project can import a library outside the enumerated source tree.
@@ -1481,7 +1658,7 @@ pub fn writeVirtualArtifacts(project: Project, a: Allocator, io: Io, content: St
     if (out.hasCompilerErrors()) return error.CompilationFailed;
     const relative = try virtualSourcePath(a, content);
     defer a.free(relative);
-    const source = try path.join(a, &.{ project.paths.root, relative });
+    const source = try path.join(a, &.{ project.paths.virtual_sources.?, path.basename(relative) });
     defer a.free(source);
     const name = try std.fmt.allocPrint(a, "{s}.json", .{path.basename(relative)});
     defer a.free(name);

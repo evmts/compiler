@@ -109,7 +109,7 @@ See [paired binding measurements](bench/README.md) for the method, raw samples a
 
 | Gate | Reproduce | Scope |
 | --- | --- | --- |
-| Formal and memory audit | `bash scripts/verify.sh` | 37 Lean theorems and 8 Z3 models, source pins, drift injection and 46-module [memory review](MEMORY.md) |
+| Formal and memory audit | `bash scripts/verify.sh` | 40 Lean theorems and 8 Z3 models, source pins, drift injection and 46-module [memory review](MEMORY.md) |
 | Zig implementation | `zig build test integration` | Allocation failures, property tests and live compiler checks |
 | Binding comparison | `node scripts/build-oracle.mjs && node scripts/build-native.mjs --production && node bench/bindings.mjs` | 13 paired Rust and Zig workloads including artifact reads |
 | Rust properties | `cargo test --locked` | Tree renumbering, replacement snapshots, instrumentation and contract values |
