@@ -1,0 +1,73 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:06.500
+What happens inside when you add a function to a contract that is already parsed?
+
+2
+00:00:06.500 --> 00:00:10.417
+The added function passes through five main Rust files.
+
+3
+00:00:10.417 --> 00:00:16.000
+They parse the function, copy it in, renumber the copy, and compile the result.
+
+4
+00:00:16.000 --> 00:00:19.792
+A function on its own is not a valid Solidity file.
+
+5
+00:00:19.792 --> 00:00:26.000
+So the parser places it inside a temporary contract, and keeps only what is inside.
+
+6
+00:00:26.000 --> 00:00:29.792
+Each time solc runs, it numbers the tree's nodes from one.
+
+7
+00:00:29.792 --> 00:00:36.000
+The contract and the function both use 2, 3 and 4, and the finished tree can't have duplicates.
+
+8
+00:00:36.000 --> 00:00:39.000
+The fix is a short recursive walk.
+
+9
+00:00:39.000 --> 00:00:45.500
+Every syntax node gets the next number, then the walk visits its children.
+
+10
+00:00:45.500 --> 00:00:51.917
+The contract's highest id is 4, so the copied nodes take 5 to 12.
+
+11
+00:00:51.917 --> 00:00:54.500
+Nothing overlaps any more.
+
+12
+00:00:54.500 --> 00:00:59.500
+The function now sits beside the private variable.
+
+13
+00:00:59.500 --> 00:01:03.500
+That is why its code can read the value.
+
+14
+00:01:03.500 --> 00:01:08.750
+The finished tree goes back to solc as SolidityAST input.
+
+15
+00:01:08.750 --> 00:01:12.000
+It never becomes source text again.
+
+16
+00:01:12.000 --> 00:01:16.000
+Reading, adding and compiling each start solc once.
+
+17
+00:01:16.000 --> 00:01:21.500
+The joined tree is about ten times the size of the first text request.
+
+18
+00:01:21.500 --> 00:01:29.500
+Counting up from the highest id is simple, and the project tests it on random trees.

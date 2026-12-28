@@ -1,0 +1,70 @@
+{
+  "wrap": {
+    "path": "libs/compiler/src/ast/parser.rs",
+    "start": 69,
+    "lines": [
+      "pub fn wrap_fragment_source(source: &str) -> String {",
+      "  format!(",
+      "    r#\"// SPDX-License-Identifier: UNLICENSED",
+      "pragma solidity ^0.8.0;",
+      "",
+      "contract __AstFragment {{",
+      "    {}",
+      "}}",
+      "\"#,",
+      "    source",
+      "  )"
+    ]
+  },
+  "max": {
+    "path": "libs/compiler/src/ast/orchestrator.rs",
+    "start": 49,
+    "lines": [
+      "    let max_target_id = utils::max_id(target);",
+      "    stitcher::stitch_fragment_nodes_into_contract(",
+      "      target,",
+      "      contract_idx,",
+      "      fragment_contract,",
+      "      max_target_id,",
+      "      strategy,",
+      "    )"
+    ]
+  },
+  "renumber": {
+    "path": "libs/compiler/src/ast/utils.rs",
+    "start": 41,
+    "lines": [
+      "fn walk_renumber(node: &mut Value, next_id: &mut i64) {",
+      "  match node {",
+      "    Value::Object(map) => {",
+      "      if map.get(\"nodeType\").is_some() {",
+      "        *next_id += 1;",
+      "        map.insert(\"id\".to_string(), Value::Number((*next_id).into()));",
+      "      }",
+      "      for child in map.values_mut() {",
+      "        walk_renumber(child, next_id);",
+      "      }"
+    ]
+  },
+  "stitch": {
+    "path": "libs/compiler/src/ast/stitcher.rs",
+    "start": 75,
+    "lines": [
+      "      for part in fragment_nodes {",
+      "        let cloned = utils::clone_with_new_ids(part, &mut next_id);",
+      "        target_nodes.push(cloned);",
+      "      }"
+    ]
+  },
+  "ast_input": {
+    "path": "libs/compiler/src/compiler/core.rs",
+    "start": 358,
+    "lines": [
+      "  let input = json!({",
+      "    \"language\": \"SolidityAST\",",
+      "    \"sources\": sources_value,",
+      "    \"settings\": settings_value",
+      "  });"
+    ]
+  }
+}

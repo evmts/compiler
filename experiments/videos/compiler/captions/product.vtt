@@ -1,0 +1,65 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:06.000
+Here is how to look inside a contract without changing its source file.
+
+2
+00:00:06.000 --> 00:00:11.375
+This contract stores a private value, so nothing outside can read it.
+
+3
+00:00:11.375 --> 00:00:16.000
+Compiled as written, its list of public functions is empty.
+
+4
+00:00:16.000 --> 00:00:21.375
+First, build the library from a checkout. That takes three commands.
+
+5
+00:00:21.375 --> 00:00:26.000
+Then install the Solidity compiler version you want to use.
+
+6
+00:00:26.000 --> 00:00:32.083
+Load the contract with fromSource, then hand injectShadow the function you wish it had.
+
+7
+00:00:32.083 --> 00:00:38.000
+The new function can use the private value, because it now lives inside the contract.
+
+8
+00:00:38.000 --> 00:00:42.708
+Next, pass the edited tree to compileSources.
+
+9
+00:00:42.708 --> 00:00:47.000
+You don't need to turn it back into text.
+
+10
+00:00:47.000 --> 00:00:52.500
+The output now lists readValue, which returns a number.
+
+11
+00:00:52.500 --> 00:00:57.500
+The bytecode grew from 62 to 175 bytes to hold it.
+
+12
+00:00:57.500 --> 00:01:03.208
+Check for errors, for bytecode, and for the function name in the output.
+
+13
+00:01:03.208 --> 00:01:08.500
+The project's own test makes these same checks, and it passed here.
+
+14
+00:01:08.500 --> 00:01:12.667
+If the added code is wrong, hasCompilerErrors returns true.
+
+15
+00:01:12.667 --> 00:01:19.000
+The message for an edited tree can be vague, so compile it as plain text to see the cause.
+
+16
+00:01:19.000 --> 00:01:26.000
+Parse, add, compile. The original source stays exactly as it was.

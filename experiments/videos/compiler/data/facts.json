@@ -1,0 +1,25 @@
+{
+  "checked": "2026-12-25",
+  "commit": "d7a39213bd4ab68729db5aecf18fd34b22c848f8",
+  "commit_date": "2026-12-18",
+  "commits_on_main": 98,
+  "pull_request_refs": 16,
+  "names": [
+    { "name": "@compiler/compiler", "npm": null, "note": "name in the repository, version 0.0.0" },
+    { "name": "@evmts/compiler", "npm": null, "note": "candidate named in the README" },
+    { "name": "@tevm/compiler", "npm": "1.0.0-next.148", "date": "2025-10-04", "note": "a different library, from tevm-monorepo" }
+  ],
+  "solc_default": "0.8.30",
+  "solc_releases": [
+    ["0.8.30", "2025-05-07"], ["0.8.31", "2025-12-03"], ["0.8.32", "2025-12-18"], ["0.8.33", "2025-12-18"],
+    ["0.8.34", "2026-02-18"], ["0.8.35", "2026-04-29"], ["0.8.36", "2026-07-09"], ["0.8.37", "2026-09-10"],
+    ["0.8.38", "2026-10-22"], ["0.8.39", "2026-11-19"], ["0.9.0", "2026-12-08"]
+  ],
+  "alternatives": [
+    { "name": "solc", "version": "0.9.0", "date": "2026-12-08", "what": "The Solidity compiler as a JavaScript package" },
+    { "name": "hardhat", "version": "3.25.0", "date": "2026-12-09", "what": "Development tool for whole contract projects" },
+    { "name": "@nomicfoundation/slang", "version": "1.3.12", "date": "2026-12-15", "what": "Rust compiler APIs for Solidity code analysis" }
+  ],
+  "unavailable": ["npm downloads", "GitHub stars and forks", "Open issues", "Named users"],
+  "rust_tests": { "passed": 104, "failed": 0 }
+}
