@@ -135,7 +135,7 @@ export interface Contract<
   Name extends string = string,
   Map extends ContractStateMap = FullyDefinedMap
 > {
-  readonly __state: ContractSnapshot<Name, Map>;
+  readonly __state?: ContractSnapshot<Name, Map>;
   readonly name: Name;
   readonly address: FieldValue<Map, "address">;
   readonly creationBytecode: FieldValue<Map, "creationBytecode">;
@@ -157,54 +157,17 @@ export interface Contract<
   readonly ewasm: FieldValue<Map, "ewasm">;
   readonly creationSourceMap: FieldValue<Map, "creationSourceMap">;
   /** Return a new wrapper with the address field updated. */
-  withAddress<
-    NextAddress extends `0x${string}` | null | undefined =
-      | `0x${string}`
-      | null
-      | undefined
-  >(
-    address?: NextAddress
-  ): Contract<Name, UpdateMap<Map, "address", NextAddress>>;
-  /**
-  * Return a new wrapper with the creation bytecode replaced. Accepts either a Buffer
-  * or a hex-encoded string and normalises the value internally.
-  */
-  withCreationBytecode(): Contract<
-    Name,
-    UpdateMap<Map, "creationBytecode", undefined>
-  >;
-  withCreationBytecode(
-    bytecode: null
-  ): Contract<Name, UpdateMap<Map, "creationBytecode", null>>;
-  withCreationBytecode(
-    bytecode: Uint8Array | `0x${string}` | string
-  ): Contract<Name, UpdateMap<Map, "creationBytecode", ContractBytecode>>;
-  withCreationBytecode(
-    bytecode?: Uint8Array | `0x${string}` | string | null
-  ): Contract<
-    Name,
-    UpdateMap<Map, "creationBytecode", BytecodeMapValue<typeof bytecode>>
-  >;
-  /**
-  * Return a new wrapper with the deployed bytecode replaced. Accepts either a Buffer
-  * or a hex-encoded string and normalises the value internally.
-  */
-  withDeployedBytecode(): Contract<
-    Name,
-    UpdateMap<Map, "deployedBytecode", undefined>
-  >;
-  withDeployedBytecode(
-    bytecode: null
-  ): Contract<Name, UpdateMap<Map, "deployedBytecode", null>>;
-  withDeployedBytecode(
-    bytecode: Uint8Array | `0x${string}` | string
-  ): Contract<Name, UpdateMap<Map, "deployedBytecode", ContractBytecode>>;
-  withDeployedBytecode(
-    bytecode?: Uint8Array | `0x${string}` | string | null
-  ): Contract<
-    Name,
-    UpdateMap<Map, "deployedBytecode", BytecodeMapValue<typeof bytecode>>
-  >;
+  withAddress<Next extends `0x${string}` | null | undefined = undefined>(
+    address?: Next
+  ): Contract<Name, UpdateMap<Map, "address", Next>>;
+  /** Set the creation bytecode from bytes or hex. Omit the argument to clear it. */
+  withCreationBytecode<Next extends Uint8Array | string | null | undefined = undefined>(
+    bytecode?: Next
+  ): Contract<Name, UpdateMap<Map, "creationBytecode", Next>>;
+  /** Set the deployed bytecode from bytes or hex. Omit the argument to clear it. */
+  withDeployedBytecode<Next extends Uint8Array | string | null | undefined = undefined>(
+    bytecode?: Next
+  ): Contract<Name, UpdateMap<Map, "deployedBytecode", Next>>;
   /** Serialise the wrapper back into a plain `ContractState` snapshot. */
   toJson(): ContractSnapshot<Name, Map>;
 }
@@ -417,42 +380,48 @@ export interface ContractBytecode {
   bytes: Uint8Array
 }
 
-/** Immutable snapshot of contract metadata surfaced to JavaScript consumers. */
+/** JSON representation of bytecode in contract and compiler snapshots. */
+export interface ContractBytecodeJson {
+  hex: `0x${string}`
+  bytes: number[]
+}
+
+/** Serialised contract metadata. Missing values are omitted. */
 export interface ContractState {
   /** Name of the contract as emitted by the compiler. */
   name: string
   /** Deployed address associated with this artifact, if known. */
-  address?: `0x${string}` | null | undefined
+  address?: `0x${string}`
   /** ABI definition exactly as produced by the compiler (either an array or legacy object form). */
-  abi?: readonly unknown[] | null | undefined
+  abi?: readonly unknown[]
   /** Original source path for the contract, relative to the project root when available. */
   sourcePath?: string
   /** Numeric source identifier assigned by solc (used to correlate diagnostics back to sources). */
   sourceId?: number
   /** Raw creation bytecode snapshot (`bytecode.object` / constructor bytecode). */
-  creationBytecode?: ContractBytecode | null | undefined
+  creationBytecode?: ContractBytecodeJson
   /** Raw deployed bytecode snapshot (`deployedBytecode.object`). */
-  deployedBytecode?: ContractBytecode | null | undefined
+  deployedBytecode?: ContractBytecodeJson
   /** Compiler metadata payload describing the build (stringified JSON in recent solc versions). */
-  metadata?: string | Record<string, unknown> | null | undefined
+  metadata?: string | Record<string, unknown>
   /** User-facing documentation section (`userdoc`), if the contract emits NatSpec comments. */
-  userdoc?: Record<string, unknown> | null | undefined
+  userdoc?: Record<string, unknown>
   /** Developer-facing documentation section (`devdoc`). */
-  devdoc?: Record<string, unknown> | null | undefined
+  devdoc?: Record<string, unknown>
   /** Storage layout description when available (`storageLayout`). Helpful for upgrade analysis. */
-  storageLayout?: import('./solc-storage-layout').StorageLayout | null | undefined
+  storageLayout?: import('./solc-storage-layout').StorageLayout
   /** Immutable slot offsets keyed by identifier (`immutableReferences`). */
-  immutableReferences?: Record<string, { start: number; length: number }[]> | null | undefined
+  immutableReferences?: Record<string, { start: number; length: number }[]>
   /** Map of function signatures to their 4-byte selectors (`abi.encode...` selectors). */
-  methodIdentifiers?: Record<string, `0x${string}`> | null | undefined
+  methodIdentifiers?: Record<string, `0x${string}`>
   /** Debug metadata emitted per function entry (`evm.bytecode.functionDebugData`). */
-  functionDebugData?: Record<string, FunctionDebugDataEntry> | null | undefined
+  functionDebugData?: Record<string, FunctionDebugDataEntry>
   /** Gas estimates for constructor and external/internal functions (stringified numbers). */
-  gasEstimates?: GasEstimates | null | undefined
+  gasEstimates?: GasEstimates
   /** Human-readable assembly output (`evm.legacyAssembly` rendered as text). */
   assembly?: string
   /** Legacy assembly structure from solc (same data as `assembly` but as raw JSON). */
-  legacyAssembly?: Record<string, unknown> | null | undefined
+  legacyAssembly?: Record<string, unknown>
   /** Opcode listing produced by the compiler (space-separated opcodes). */
   opcodes?: string
   /** Intermediate representation (IR) when requested. */
@@ -460,9 +429,9 @@ export interface ContractState {
   /** Optimised intermediate representation (IR) variant. */
   irOptimized?: string
   /** Ewasm output payload (if the target EVM version supports eWASM emission). */
-  ewasm?: EwasmOutput | null | undefined
+  ewasm?: EwasmOutput
   /** Source map for the creation bytecode (`evm.bytecode.sourceMap`). */
-  creationSourceMap?: string | null | undefined
+  creationSourceMap?: string
 }
 
 export interface DebuggingSettings {
@@ -731,127 +700,81 @@ type ArtifactMap<
   ? THasErrors extends false
     ? ReadonlyRecord<TPaths[number], SourceArtifacts>
     : ReadonlyPartialRecord<TPaths[number], SourceArtifacts>
-  : never;
+  : THasErrors extends false
+    ? ReadonlyRecord<string, SourceArtifacts>
+    : ReadonlyPartialRecord<string, SourceArtifacts>;
 
 type ArtifactValue<
   THasErrors extends boolean,
   TPaths extends readonly string[] | undefined
-> = TPaths extends undefined
-  ? THasErrors extends false
+> = TPaths extends readonly string[]
+  ? SourceArtifacts<TPaths[number]> | undefined
+  : THasErrors extends false
     ? SourceArtifacts
-    : SourceArtifacts | undefined
-  : never;
+    : SourceArtifacts | undefined;
 
-type ContractStateInput = { name: string } & Partial<
-  Omit<ContractState, "name">
->;
+type BytecodeKey = "creationBytecode" | "deployedBytecode";
 
-type ContractStateKeys = keyof ContractState;
+type MutableContractStateKeys = Exclude<keyof ContractState, "name">;
 
-type MutableContractStateKeys = Exclude<ContractStateKeys, "name">;
+type ContractStateInput = { name: string } & {
+  [Key in MutableContractStateKeys]?:
+    | ContractState[Key]
+    | (Key extends BytecodeKey ? ContractBytecode : never)
+    | null
+    | undefined;
+};
 
-type NormalizeValue<Value> = [Exclude<Value, undefined>] extends [never]
-  ? undefined
-  : Exclude<Value, undefined>;
+type GetterValue<Key, Value> = Value extends null | undefined
+  ? null
+  : Key extends BytecodeKey
+    ? ContractBytecode
+    : Value;
 
-type DefinedValue<Key extends MutableContractStateKeys> = NormalizeValue<
-  ContractState[Key]
->;
+export type ContractStateMap = {
+  [Key in MutableContractStateKeys]?: GetterValue<Key, ContractState[Key]> | undefined;
+};
 
-export type ContractStateMap = Partial<{
-  [Key in MutableContractStateKeys]: DefinedValue<Key>;
-}>;
+type FullyDefinedMap = Required<ContractStateMap>;
 
+export type FieldValue<
+  Map extends ContractStateMap,
+  Key extends MutableContractStateKeys
+> = Key extends keyof Map ? GetterValue<Key, Map[Key]> : null;
+
+type SnapshotValue<Key, Value> = Value extends null | undefined
+  ? never
+  : Key extends BytecodeKey
+    ? ContractBytecodeJson
+    : Value;
+
+/** A snapshot omits null fields and stores bytecode as plain arrays. */
 export type ContractSnapshot<
   Name extends string,
   Map extends ContractStateMap
 > = {
   name: Name;
 } & {
-  [Key in MutableContractStateKeys]: Map extends { [P in Key]-?: infer Value }
-    ? Value
-    : undefined;
+  [Key in MutableContractStateKeys as null extends FieldValue<Map, Key>
+    ? never
+    : Key]: SnapshotValue<Key, FieldValue<Map, Key>>;
+} & {
+  [Key in MutableContractStateKeys as null extends FieldValue<Map, Key>
+    ? Key
+    : never]?: SnapshotValue<Key, FieldValue<Map, Key>>;
 };
 
-export type FieldValue<
-  Map extends ContractStateMap,
-  Key extends MutableContractStateKeys
-> = Map extends { [P in Key]-?: infer Value }
-  ? [Value] extends [never]
-    ? undefined
-    : Value
-  : undefined;
-
-type ExtractDefinedValue<
-  Input extends ContractStateInput,
-  Key extends MutableContractStateKeys
-> = NormalizeValue<
-  Input extends { [P in Key]-?: infer Value } ? Value : undefined
->;
-
 type StateMapFromInput<Input extends ContractStateInput> = {
-  [Key in MutableContractStateKeys as ExtractDefinedValue<
-    Input,
-    Key
-  > extends never
-    ? never
-    : Key]: ExtractDefinedValue<Input, Key>;
+  [Key in MutableContractStateKeys]: Key extends keyof Input
+    ? GetterValue<Key, Input[Key]>
+    : null;
 };
 
 type UpdateMap<
   Map extends ContractStateMap,
   Key extends MutableContractStateKeys,
   Value
-> = [NormalizeValue<Value>] extends [never]
-  ? Omit<Map, Key>
-  : Omit<Map, Key> & { [P in Key]: NormalizeValue<Value> };
-
-type BytecodeMapValue<Next> = Next extends undefined
-  ? undefined
-  : Next extends null
-  ? null
-  : ContractBytecode;
-
-type DefaultContractState = ContractSnapshot<string, {}>;
-
-type FullyDefinedMap = {
-  [Key in MutableContractStateKeys]: DefinedValue<Key>;
-};
-
-type NameOf<State extends ContractSnapshot<string, ContractStateMap>> =
-  State extends ContractSnapshot<infer Name, any> ? Name : string;
-
-type MapOf<State extends ContractSnapshot<string, ContractStateMap>> =
-  State extends ContractSnapshot<string, infer Map> ? Map : {};
-
-type ContractStateSnapshot<State extends ContractStateInput> = ContractSnapshot<
-  State["name"],
-  StateMapFromInput<State>
->;
-
-type ContractStateShape = ContractSnapshot<string, ContractStateMap>;
-
-type SnapshotToInput<State extends ContractStateShape> = {
-  name: NameOf<State>;
-} & {
-  [Key in MutableContractStateKeys]?: MapOf<State> extends {
-    [P in Key]-?: infer Value;
-  }
-    ? Value | undefined
-    : undefined;
-};
-
-type ContractBytecodeStateValue<
-  Next extends Uint8Array | `0x${string}` | string | null | undefined
-> = BytecodeMapValue<Next>;
-
-type UpdateField<
-  State extends ContractStateShape,
-  Key extends MutableContractStateKeys,
-  Value
-> = ContractSnapshot<NameOf<State>, UpdateMap<MapOf<State>, Key, Value>>;
-
-type ContractStateAllDefined = ContractSnapshot<string, FullyDefinedMap>;
+> = Omit<Map, Key> & { [P in Key]: GetterValue<P, Value> };
 
 export interface ContractConstructor {
   new <StateInput extends ContractStateInput>(state: StateInput): Contract<

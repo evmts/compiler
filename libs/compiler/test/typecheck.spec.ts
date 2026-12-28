@@ -3,6 +3,8 @@ import {
 	type CompilerError,
 	Contract,
 	type ContractBytecode,
+	type ContractBytecodeJson,
+	type ContractState,
 	type SourceArtifacts,
 } from '../build/index.js'
 
@@ -55,8 +57,12 @@ type _SingleFilesFailureArtifactsSuper = Expect<
 		true
 	>
 >
-type _SingleFilesSuccessArtifact = Expect<Equal<SingleFilesSuccess['artifact'], never>>
-type _SingleFilesFailureArtifact = Expect<Equal<SingleFilesFailure['artifact'], never>>
+type _SingleFilesSuccessArtifact = Expect<
+	Equal<SingleFilesSuccess['artifact'], SourceArtifacts<SinglePath[number]> | undefined>
+>
+type _SingleFilesFailureArtifact = Expect<
+	Equal<SingleFilesFailure['artifact'], SourceArtifacts<SinglePath[number]> | undefined>
+>
 type _SingleFilesSuccessErrors = Expect<Equal<SingleFilesSuccess['errors'], undefined>>
 type _SingleFilesFailureErrors = Expect<Equal<SingleFilesFailure['errors'], ReadonlyArray<CompilerError>>>
 
@@ -109,7 +115,13 @@ type _MultiFilesFailureArtifactsSuper = Expect<
 	>
 >
 
+type _MultiFilesSuccessArtifact = Expect<
+	Equal<MultiFilesSuccess['artifact'], SourceArtifacts<MultiPath[number]> | undefined>
+>
 type _MultiFilesSuccessErrors = Expect<Equal<MultiFilesSuccess['errors'], undefined>>
+type _MultiFilesFailureArtifact = Expect<
+	Equal<MultiFilesFailure['artifact'], SourceArtifacts<MultiPath[number]> | undefined>
+>
 type _MultiFilesFailureErrors = Expect<Equal<MultiFilesFailure['errors'], ReadonlyArray<CompilerError>>>
 
 type SourcesUnion = CompileOutput<false, SourcePaths> | CompileOutput<true, SourcePaths>
@@ -167,6 +179,12 @@ type SingleSourceFailure = Extract<SingleSourceUnion, CompileOutput<true, undefi
 
 type _SingleSourceSuccessArtifact = Expect<Equal<SingleSourceSuccess['artifact'], SourceArtifacts>>
 type _SingleSourceFailureArtifact = Expect<Equal<SingleSourceFailure['artifact'], SourceArtifacts | undefined>>
+type _SingleSourceSuccessArtifacts = Expect<
+	Equal<SingleSourceSuccess['artifacts'], Readonly<Record<string, SourceArtifacts>>>
+>
+type _SingleSourceFailureArtifacts = Expect<
+	Equal<SingleSourceFailure['artifacts'], Readonly<Partial<Record<string, SourceArtifacts>>>>
+>
 type _SingleSourceSuccessErrors = Expect<Equal<SingleSourceSuccess['errors'], undefined>>
 type _SingleSourceFailureErrors = Expect<Equal<SingleSourceFailure['errors'], ReadonlyArray<CompilerError>>>
 
@@ -187,7 +205,9 @@ type _ProjectSuccessArtifacts = Expect<Equal<ProjectSuccess['artifacts'], Readon
 type _ProjectFailureArtifacts = Expect<
 	Equal<ProjectFailure['artifacts'], Readonly<Partial<Record<string, SourceArtifacts>>>>
 >
+type _ProjectSuccessArtifact = Expect<Equal<ProjectSuccess['artifact'], SourceArtifacts | undefined>>
 type _ProjectSuccessErrors = Expect<Equal<ProjectSuccess['errors'], undefined>>
+type _ProjectFailureArtifact = Expect<Equal<ProjectFailure['artifact'], SourceArtifacts | undefined>>
 type _ProjectFailureErrors = Expect<Equal<ProjectFailure['errors'], ReadonlyArray<CompilerError>>>
 
 type _TypeGuardAccessible = Expect<
@@ -205,12 +225,12 @@ type _TypeGuardAccessible = Expect<
 // Contract type inference
 // -----------------------------------------------------------------------------
 
-const bytecodeBytes = undefined as unknown as Uint8Array | `0x${string}` | string
+const bytecodeBytes = new Uint8Array([1, 2]) as Uint8Array | string
 
 const contractNameOnly = new Contract({ name: 'ContractNameOnly' })
 type ContractNameOnly = typeof contractNameOnly
 type ContractNameOnlyState = ContractInstanceState<ContractNameOnly>
-type _ContractNameOnlyAddressGetter = Expect<Equal<ContractNameOnly['address'], undefined>>
+type _ContractNameOnlyAddressGetter = Expect<Equal<ContractNameOnly['address'], null>>
 type _ContractNameOnlyStateAddress = Expect<Equal<ContractNameOnlyState['address'], undefined>>
 type _ContractNameOnlyJsonMatchesState = Expect<Equal<ReturnType<ContractNameOnly['toJson']>, ContractNameOnlyState>>
 
@@ -229,14 +249,14 @@ const contractWithNullAddress = new Contract({
 })
 type ContractWithNullAddress = typeof contractWithNullAddress
 type _ContractWithNullAddressGetter = Expect<Equal<ContractWithNullAddress['address'], null>>
-type _ContractWithNullAddressState = Expect<Equal<ContractInstanceState<ContractWithNullAddress>['address'], null>>
+type _ContractWithNullAddressState = Expect<Equal<ContractInstanceState<ContractWithNullAddress>['address'], undefined>>
 
 const contractWithExplicitUndefinedAddress = new Contract({
 	name: 'ContractWithExplicitUndefinedAddress',
 	address: undefined,
 })
 type _ContractWithExplicitUndefinedAddressGetter = Expect<
-	Equal<(typeof contractWithExplicitUndefinedAddress)['address'], undefined>
+	Equal<(typeof contractWithExplicitUndefinedAddress)['address'], null>
 >
 
 const contractWithAddressMutation = new Contract({
@@ -249,7 +269,7 @@ type _ContractWithAddressMutationState = Expect<
 >
 
 const contractWithAddressCleared = contractWithAddressMutation.withAddress(undefined)
-type _ContractWithAddressClearedGetter = Expect<Equal<(typeof contractWithAddressCleared)['address'], undefined>>
+type _ContractWithAddressClearedGetter = Expect<Equal<(typeof contractWithAddressCleared)['address'], null>>
 
 const contractWithAddressSetNull = contractWithAddressMutation.withAddress(null)
 type _ContractWithAddressSetNullGetter = Expect<Equal<(typeof contractWithAddressSetNull)['address'], null>>
@@ -261,7 +281,7 @@ type _ContractWithCreationBytecodeGetter = Expect<
 	Equal<(typeof contractWithCreationBytecode)['creationBytecode'], ContractBytecode>
 >
 type _ContractWithCreationBytecodeState = Expect<
-	Equal<ContractInstanceState<typeof contractWithCreationBytecode>['creationBytecode'], ContractBytecode>
+	Equal<ContractInstanceState<typeof contractWithCreationBytecode>['creationBytecode'], ContractBytecodeJson>
 >
 
 const contractWithCreationBytecodeNull = new Contract({
@@ -278,7 +298,7 @@ type _ContractWithCreationBytecodeHexGetter = Expect<
 	Equal<(typeof contractWithCreationBytecodeHex)['creationBytecode'], ContractBytecode>
 >
 type _ContractWithCreationBytecodeHexState = Expect<
-	Equal<ContractInstanceState<typeof contractWithCreationBytecodeHex>['creationBytecode'], ContractBytecode>
+	Equal<ContractInstanceState<typeof contractWithCreationBytecodeHex>['creationBytecode'], ContractBytecodeJson>
 >
 
 const contractWithDeployedBytecode = new Contract({
@@ -302,7 +322,7 @@ type _ContractWithDeployedBytecodeHexGetter = Expect<
 	Equal<(typeof contractWithDeployedBytecodeHex)['deployedBytecode'], ContractBytecode>
 >
 type _ContractWithDeployedBytecodeHexState = Expect<
-	Equal<ContractInstanceState<typeof contractWithDeployedBytecodeHex>['deployedBytecode'], ContractBytecode>
+	Equal<ContractInstanceState<typeof contractWithDeployedBytecodeHex>['deployedBytecode'], ContractBytecodeJson>
 >
 
 const contractFromSolc = Contract.fromSolcContractOutput('ContractFromSolc', {} as object)
@@ -327,3 +347,33 @@ type _ContractFromSolcWithMutationGetter = Expect<
 type _ContractFromSolcWithMutationState = Expect<
 	Equal<ContractInstanceState<typeof contractFromSolcWithMutation>['address'], `0x${string}`>
 >
+
+const full = contractWithCreationBytecodeHex.withDeployedBytecode(new Uint8Array([1, 2]))
+const saved = full.toJson()
+const restored = new Contract(saved)
+type _SavedCreationBytes = Expect<Equal<typeof saved.creationBytecode.bytes, number[]>>
+type _SavedDeployedBytes = Expect<Equal<typeof saved.deployedBytecode.bytes, number[]>>
+type _RestoredCreationBytes = Expect<Equal<typeof restored.creationBytecode.bytes, Uint8Array>>
+type _RestoredDeployedBytes = Expect<Equal<typeof restored.deployedBytecode.bytes, Uint8Array>>
+type _RoundTrip = Expect<Equal<ReturnType<typeof restored.toJson>, typeof saved>>
+const fromLive = new Contract({ name: 'Copy', creationBytecode: restored.creationBytecode })
+type _LiveInputSerialises = Expect<Equal<ReturnType<typeof fromLive.toJson>['creationBytecode'], ContractBytecodeJson>>
+
+const cleared = full.withCreationBytecode().withDeployedBytecode(undefined)
+type _MissingGetter = Expect<Equal<typeof cleared.creationBytecode, null>>
+type _UndefinedGetter = Expect<Equal<typeof cleared.deployedBytecode, null>>
+type _ClearedSnapshot = Expect<Equal<ReturnType<typeof cleared.toJson>, { name: string }>>
+type _NullSnapshot = Expect<
+	Equal<ReturnType<typeof contractWithCreationBytecodeNull.toJson>['creationBytecode'], undefined>
+>
+type _SolcGetter = Expect<Equal<typeof contractFromSolc.creationBytecode, ContractBytecode | null>>
+type _SolcSnapshot = Expect<Equal<ContractFromSolcState['creationBytecode'], ContractBytecodeJson | undefined>>
+type _SolcSnapshotShape = Expect<Equal<ContractFromSolcState, ContractState>>
+type _SourceSnapshot = Expect<
+	Equal<
+		NonNullable<ReturnType<SourceArtifacts['toJson']>['contracts']>[string]['deployedBytecode'],
+		ContractBytecodeJson | undefined
+	>
+>
+const restoredSolc = new Contract(contractFromSolc.toJson())
+type _RestoredSolcGetter = Expect<Equal<typeof restoredSolc.deployedBytecode, ContractBytecode | null>>

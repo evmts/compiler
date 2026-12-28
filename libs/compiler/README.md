@@ -184,17 +184,19 @@ AST helpers only support Solidity targets; requests for other languages throw wi
 ```ts
 import { Contract } from '@tevm/compiler-rs'
 
-const counter = Contract.fromSolcContractOutput('Counter', artifact)
-	.withAddress('0xabc...')
-	.withDeployedBytecode('0x6000...')
+const counter = new Contract({ name: 'Counter' })
+	.withAddress('0x0000000000000000000000000000000000000001')
+	.withDeployedBytecode('0x6000')
 
-// address and deployedBytecode are typed
-console.log(counter.address)
-console.log(counter.deployedBytecode.hex)
-console.log(counter.toJson()) // normalised contract state
+const snapshot = counter.toJson()
+console.log(snapshot.deployedBytecode.bytes) // [96, 0]
+const restored = new Contract(snapshot)
+console.log(restored.deployedBytecode.bytes) // Uint8Array [96, 0]
 ```
 
-`CompileOutput` instances expose `.artifacts`, `.artifact`, `.errors`, `.diagnostics`, `.hasCompilerErrors()`, and `.toJson()` so downstream tools can safely persist or transport build metadata.
+Missing contract fields return `null` through getters and are omitted from `toJson()`. Both creation and deployed bytecode use `Uint8Array` in getters and `number[]` in JSON.
+
+`CompileOutput.artifacts` maps paths to all emitted sources. `.artifact` returns the primary inline source or the sole emitted source, and is `undefined` otherwise. Check `.hasCompilerErrors()`, `.errors`, and `.diagnostics` for compiler feedback. Call `.toJson()` to save the full result.
 
 ## Build & Test Commands
 

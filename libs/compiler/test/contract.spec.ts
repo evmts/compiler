@@ -41,9 +41,10 @@ describe('Contract', () => {
 	test('creates default state from name', () => {
 		const contract = new Contract({ name: 'Manual' })
 		const snapshot = contract.toJson()
-		expect(snapshot.name).toBe('Manual')
-		expect(snapshot.address).toBeUndefined()
-		expect(snapshot.creationBytecode).toBeUndefined()
+		expect(contract.address).toBeNull()
+		expect(contract.creationBytecode).toBeNull()
+		expect(contract.deployedBytecode).toBeNull()
+		expect(snapshot).toStrictEqual({ name: 'Manual' })
 	})
 
 	test('fromSolcOutput hydrates compiler metadata', () => {
@@ -117,7 +118,13 @@ describe('Contract', () => {
 		const snapshot = base.toJson()
 
 		const cloned = new Contract(snapshot)
-		expect(cloned.toJson()).toMatchObject(snapshot)
+		expect(cloned.toJson()).toStrictEqual(snapshot)
+		for (const field of ['creationBytecode', 'deployedBytecode'] as const) {
+			expect(Array.isArray(snapshot[field]?.bytes)).toBe(true)
+			expect(base[field]?.bytes).toBeInstanceOf(Uint8Array)
+			expect(cloned[field]?.bytes).toBeInstanceOf(Uint8Array)
+			expect(Array.from(cloned[field]!.bytes)).toEqual(snapshot[field]!.bytes)
+		}
 	})
 
 	test('mutators preserve immutability and allow clearing optional fields', () => {
@@ -134,9 +141,12 @@ describe('Contract', () => {
 		expect(cleared.address).toBeNull()
 		expect(cleared.creationBytecode).toBeNull()
 		expect(cleared.deployedBytecode).toBeNull()
-		expect(cleared.toJson().address).toBeUndefined()
-		expect(cleared.toJson().creationBytecode).toBeUndefined()
-		expect(cleared.toJson().deployedBytecode).toBeUndefined()
+		expect(cleared.toJson()).toStrictEqual({ name: 'Immutable' })
+		const reset = original.withAddress(null).withCreationBytecode(null).withDeployedBytecode()
+		expect(reset.address).toBeNull()
+		expect(reset.creationBytecode).toBeNull()
+		expect(reset.deployedBytecode).toBeNull()
+		expect(reset.toJson()).toStrictEqual({ name: 'Immutable' })
 	})
 
 	test('rejects invalid hex bytecode strings', () => {

@@ -224,17 +224,19 @@
     ```ts
     import { Contract } from '@tevm/compiler-rs'
     
-    const counter = Contract.fromSolcContractOutput('Counter', artifact)
-    	.withAddress('0xabc...')
-    	.withDeployedBytecode('0x6000...')
+    const counter = new Contract({ name: 'Counter' })
+    	.withAddress('0x0000000000000000000000000000000000000001')
+    	.withDeployedBytecode('0x6000')
     
-    // address and deployedBytecode are typed
-    console.log(counter.address)
-    console.log(counter.deployedBytecode.hex)
-    console.log(counter.toJson()) // normalised contract state
+    const snapshot = counter.toJson()
+    console.log(snapshot.deployedBytecode.bytes) // [96, 0]
+    const restored = new Contract(snapshot)
+    console.log(restored.deployedBytecode.bytes) // Uint8Array [96, 0]
     ```
     
-    `CompileOutput` instances expose `.artifacts`, `.artifact`, `.errors`, `.diagnostics`, `.hasCompilerErrors()`, and `.toJson()` so downstream tools can safely persist or transport build metadata.
+    Missing contract fields return `null` through getters and are omitted from `toJson()`. Both creation and deployed bytecode use `Uint8Array` in getters and `number[]` in JSON.
+    
+    `CompileOutput.artifacts` maps paths to all emitted sources. `.artifact` returns the primary inline source or the sole emitted source, and is `undefined` otherwise. Check `.hasCompilerErrors()`, `.errors`, and `.diagnostics` for compiler feedback. Call `.toJson()` to save the full result.
     
     ## Build & Test Commands
     
@@ -435,7 +437,7 @@
       Name extends string = string,
       Map extends ContractStateMap = FullyDefinedMap
     > {
-      readonly __state: ContractSnapshot<Name, Map>;
+      readonly __state?: ContractSnapshot<Name, Map>;
       readonly name: Name;
       readonly address: FieldValue<Map, "address">;
       readonly creationBytecode: FieldValue<Map, "creationBytecode">;
@@ -457,54 +459,17 @@
       readonly ewasm: FieldValue<Map, "ewasm">;
       readonly creationSourceMap: FieldValue<Map, "creationSourceMap">;
       /** Return a new wrapper with the address field updated. */
-      withAddress<
-        NextAddress extends `0x${string}` | null | undefined =
-          | `0x${string}`
-          | null
-          | undefined
-      >(
-        address?: NextAddress
-      ): Contract<Name, UpdateMap<Map, "address", NextAddress>>;
-      /**
-      * Return a new wrapper with the creation bytecode replaced. Accepts either a Buffer
-      * or a hex-encoded string and normalises the value internally.
-      */
-      withCreationBytecode(): Contract<
-        Name,
-        UpdateMap<Map, "creationBytecode", undefined>
-      >;
-      withCreationBytecode(
-        bytecode: null
-      ): Contract<Name, UpdateMap<Map, "creationBytecode", null>>;
-      withCreationBytecode(
-        bytecode: Uint8Array | `0x${string}` | string
-      ): Contract<Name, UpdateMap<Map, "creationBytecode", ContractBytecode>>;
-      withCreationBytecode(
-        bytecode?: Uint8Array | `0x${string}` | string | null
-      ): Contract<
-        Name,
-        UpdateMap<Map, "creationBytecode", BytecodeMapValue<typeof bytecode>>
-      >;
-      /**
-      * Return a new wrapper with the deployed bytecode replaced. Accepts either a Buffer
-      * or a hex-encoded string and normalises the value internally.
-      */
-      withDeployedBytecode(): Contract<
-        Name,
-        UpdateMap<Map, "deployedBytecode", undefined>
-      >;
-      withDeployedBytecode(
-        bytecode: null
-      ): Contract<Name, UpdateMap<Map, "deployedBytecode", null>>;
-      withDeployedBytecode(
-        bytecode: Uint8Array | `0x${string}` | string
-      ): Contract<Name, UpdateMap<Map, "deployedBytecode", ContractBytecode>>;
-      withDeployedBytecode(
-        bytecode?: Uint8Array | `0x${string}` | string | null
-      ): Contract<
-        Name,
-        UpdateMap<Map, "deployedBytecode", BytecodeMapValue<typeof bytecode>>
-      >;
+      withAddress<Next extends `0x${string}` | null | undefined = undefined>(
+        address?: Next
+      ): Contract<Name, UpdateMap<Map, "address", Next>>;
+      /** Set the creation bytecode from bytes or hex. Omit the argument to clear it. */
+      withCreationBytecode<Next extends Uint8Array | string | null | undefined = undefined>(
+        bytecode?: Next
+      ): Contract<Name, UpdateMap<Map, "creationBytecode", Next>>;
+      /** Set the deployed bytecode from bytes or hex. Omit the argument to clear it. */
+      withDeployedBytecode<Next extends Uint8Array | string | null | undefined = undefined>(
+        bytecode?: Next
+      ): Contract<Name, UpdateMap<Map, "deployedBytecode", Next>>;
       /** Serialise the wrapper back into a plain `ContractState` snapshot. */
       toJson(): ContractSnapshot<Name, Map>;
     }
@@ -717,42 +682,48 @@
       bytes: Uint8Array
     }
     
-    /** Immutable snapshot of contract metadata surfaced to JavaScript consumers. */
+    /** JSON representation of bytecode in contract and compiler snapshots. */
+    export interface ContractBytecodeJson {
+      hex: `0x${string}`
+      bytes: number[]
+    }
+    
+    /** Serialised contract metadata. Missing values are omitted. */
     export interface ContractState {
       /** Name of the contract as emitted by the compiler. */
       name: string
       /** Deployed address associated with this artifact, if known. */
-      address?: `0x${string}` | null | undefined
+      address?: `0x${string}`
       /** ABI definition exactly as produced by the compiler (either an array or legacy object form). */
-      abi?: readonly unknown[] | null | undefined
+      abi?: readonly unknown[]
       /** Original source path for the contract, relative to the project root when available. */
       sourcePath?: string
       /** Numeric source identifier assigned by solc (used to correlate diagnostics back to sources). */
       sourceId?: number
       /** Raw creation bytecode snapshot (`bytecode.object` / constructor bytecode). */
-      creationBytecode?: ContractBytecode | null | undefined
+      creationBytecode?: ContractBytecodeJson
       /** Raw deployed bytecode snapshot (`deployedBytecode.object`). */
-      deployedBytecode?: ContractBytecode | null | undefined
+      deployedBytecode?: ContractBytecodeJson
       /** Compiler metadata payload describing the build (stringified JSON in recent solc versions). */
-      metadata?: string | Record<string, unknown> | null | undefined
+      metadata?: string | Record<string, unknown>
       /** User-facing documentation section (`userdoc`), if the contract emits NatSpec comments. */
-      userdoc?: Record<string, unknown> | null | undefined
+      userdoc?: Record<string, unknown>
       /** Developer-facing documentation section (`devdoc`). */
-      devdoc?: Record<string, unknown> | null | undefined
+      devdoc?: Record<string, unknown>
       /** Storage layout description when available (`storageLayout`). Helpful for upgrade analysis. */
-      storageLayout?: import('./solc-storage-layout').StorageLayout | null | undefined
+      storageLayout?: import('./solc-storage-layout').StorageLayout
       /** Immutable slot offsets keyed by identifier (`immutableReferences`). */
-      immutableReferences?: Record<string, { start: number; length: number }[]> | null | undefined
+      immutableReferences?: Record<string, { start: number; length: number }[]>
       /** Map of function signatures to their 4-byte selectors (`abi.encode...` selectors). */
-      methodIdentifiers?: Record<string, `0x${string}`> | null | undefined
+      methodIdentifiers?: Record<string, `0x${string}`>
       /** Debug metadata emitted per function entry (`evm.bytecode.functionDebugData`). */
-      functionDebugData?: Record<string, FunctionDebugDataEntry> | null | undefined
+      functionDebugData?: Record<string, FunctionDebugDataEntry>
       /** Gas estimates for constructor and external/internal functions (stringified numbers). */
-      gasEstimates?: GasEstimates | null | undefined
+      gasEstimates?: GasEstimates
       /** Human-readable assembly output (`evm.legacyAssembly` rendered as text). */
       assembly?: string
       /** Legacy assembly structure from solc (same data as `assembly` but as raw JSON). */
-      legacyAssembly?: Record<string, unknown> | null | undefined
+      legacyAssembly?: Record<string, unknown>
       /** Opcode listing produced by the compiler (space-separated opcodes). */
       opcodes?: string
       /** Intermediate representation (IR) when requested. */
@@ -760,9 +731,9 @@
       /** Optimised intermediate representation (IR) variant. */
       irOptimized?: string
       /** Ewasm output payload (if the target EVM version supports eWASM emission). */
-      ewasm?: EwasmOutput | null | undefined
+      ewasm?: EwasmOutput
       /** Source map for the creation bytecode (`evm.bytecode.sourceMap`). */
-      creationSourceMap?: string | null | undefined
+      creationSourceMap?: string
     }
     
     export interface DebuggingSettings {
@@ -1031,127 +1002,81 @@
       ? THasErrors extends false
         ? ReadonlyRecord<TPaths[number], SourceArtifacts>
         : ReadonlyPartialRecord<TPaths[number], SourceArtifacts>
-      : never;
+      : THasErrors extends false
+        ? ReadonlyRecord<string, SourceArtifacts>
+        : ReadonlyPartialRecord<string, SourceArtifacts>;
     
     type ArtifactValue<
       THasErrors extends boolean,
       TPaths extends readonly string[] | undefined
-    > = TPaths extends undefined
-      ? THasErrors extends false
+    > = TPaths extends readonly string[]
+      ? SourceArtifacts<TPaths[number]> | undefined
+      : THasErrors extends false
         ? SourceArtifacts
-        : SourceArtifacts | undefined
-      : never;
+        : SourceArtifacts | undefined;
     
-    type ContractStateInput = { name: string } & Partial<
-      Omit<ContractState, "name">
-    >;
+    type BytecodeKey = "creationBytecode" | "deployedBytecode";
     
-    type ContractStateKeys = keyof ContractState;
+    type MutableContractStateKeys = Exclude<keyof ContractState, "name">;
     
-    type MutableContractStateKeys = Exclude<ContractStateKeys, "name">;
+    type ContractStateInput = { name: string } & {
+      [Key in MutableContractStateKeys]?:
+        | ContractState[Key]
+        | (Key extends BytecodeKey ? ContractBytecode : never)
+        | null
+        | undefined;
+    };
     
-    type NormalizeValue<Value> = [Exclude<Value, undefined>] extends [never]
-      ? undefined
-      : Exclude<Value, undefined>;
+    type GetterValue<Key, Value> = Value extends null | undefined
+      ? null
+      : Key extends BytecodeKey
+        ? ContractBytecode
+        : Value;
     
-    type DefinedValue<Key extends MutableContractStateKeys> = NormalizeValue<
-      ContractState[Key]
-    >;
+    export type ContractStateMap = {
+      [Key in MutableContractStateKeys]?: GetterValue<Key, ContractState[Key]> | undefined;
+    };
     
-    export type ContractStateMap = Partial<{
-      [Key in MutableContractStateKeys]: DefinedValue<Key>;
-    }>;
+    type FullyDefinedMap = Required<ContractStateMap>;
     
+    export type FieldValue<
+      Map extends ContractStateMap,
+      Key extends MutableContractStateKeys
+    > = Key extends keyof Map ? GetterValue<Key, Map[Key]> : null;
+    
+    type SnapshotValue<Key, Value> = Value extends null | undefined
+      ? never
+      : Key extends BytecodeKey
+        ? ContractBytecodeJson
+        : Value;
+    
+    /** A snapshot omits null fields and stores bytecode as plain arrays. */
     export type ContractSnapshot<
       Name extends string,
       Map extends ContractStateMap
     > = {
       name: Name;
     } & {
-      [Key in MutableContractStateKeys]: Map extends { [P in Key]-?: infer Value }
-        ? Value
-        : undefined;
+      [Key in MutableContractStateKeys as null extends FieldValue<Map, Key>
+        ? never
+        : Key]: SnapshotValue<Key, FieldValue<Map, Key>>;
+    } & {
+      [Key in MutableContractStateKeys as null extends FieldValue<Map, Key>
+        ? Key
+        : never]?: SnapshotValue<Key, FieldValue<Map, Key>>;
     };
     
-    export type FieldValue<
-      Map extends ContractStateMap,
-      Key extends MutableContractStateKeys
-    > = Map extends { [P in Key]-?: infer Value }
-      ? [Value] extends [never]
-        ? undefined
-        : Value
-      : undefined;
-    
-    type ExtractDefinedValue<
-      Input extends ContractStateInput,
-      Key extends MutableContractStateKeys
-    > = NormalizeValue<
-      Input extends { [P in Key]-?: infer Value } ? Value : undefined
-    >;
-    
     type StateMapFromInput<Input extends ContractStateInput> = {
-      [Key in MutableContractStateKeys as ExtractDefinedValue<
-        Input,
-        Key
-      > extends never
-        ? never
-        : Key]: ExtractDefinedValue<Input, Key>;
+      [Key in MutableContractStateKeys]: Key extends keyof Input
+        ? GetterValue<Key, Input[Key]>
+        : null;
     };
     
     type UpdateMap<
       Map extends ContractStateMap,
       Key extends MutableContractStateKeys,
       Value
-    > = [NormalizeValue<Value>] extends [never]
-      ? Omit<Map, Key>
-      : Omit<Map, Key> & { [P in Key]: NormalizeValue<Value> };
-    
-    type BytecodeMapValue<Next> = Next extends undefined
-      ? undefined
-      : Next extends null
-      ? null
-      : ContractBytecode;
-    
-    type DefaultContractState = ContractSnapshot<string, {}>;
-    
-    type FullyDefinedMap = {
-      [Key in MutableContractStateKeys]: DefinedValue<Key>;
-    };
-    
-    type NameOf<State extends ContractSnapshot<string, ContractStateMap>> =
-      State extends ContractSnapshot<infer Name, any> ? Name : string;
-    
-    type MapOf<State extends ContractSnapshot<string, ContractStateMap>> =
-      State extends ContractSnapshot<string, infer Map> ? Map : {};
-    
-    type ContractStateSnapshot<State extends ContractStateInput> = ContractSnapshot<
-      State["name"],
-      StateMapFromInput<State>
-    >;
-    
-    type ContractStateShape = ContractSnapshot<string, ContractStateMap>;
-    
-    type SnapshotToInput<State extends ContractStateShape> = {
-      name: NameOf<State>;
-    } & {
-      [Key in MutableContractStateKeys]?: MapOf<State> extends {
-        [P in Key]-?: infer Value;
-      }
-        ? Value | undefined
-        : undefined;
-    };
-    
-    type ContractBytecodeStateValue<
-      Next extends Uint8Array | `0x${string}` | string | null | undefined
-    > = BytecodeMapValue<Next>;
-    
-    type UpdateField<
-      State extends ContractStateShape,
-      Key extends MutableContractStateKeys,
-      Value
-    > = ContractSnapshot<NameOf<State>, UpdateMap<MapOf<State>, Key, Value>>;
-    
-    type ContractStateAllDefined = ContractSnapshot<string, FullyDefinedMap>;
+    > = Omit<Map, Key> & { [P in Key]: GetterValue<P, Value> };
     
     export interface ContractConstructor {
       new <StateInput extends ContractStateInput>(state: StateInput): Contract<
@@ -2581,6 +2506,7 @@
       
       		expect(output.hasCompilerErrors()).toBe(false)
       		expect(output.errors).toBeUndefined()
+      		expect(Object.values(output.artifacts).map((source) => source?.toJson())).toEqual([output.artifact?.toJson()])
       		const contracts = flattenContracts(output)
       		expect(contracts).toHaveLength(1)
       		const [contract] = contracts
@@ -2820,6 +2746,16 @@
       })
       
       describe('Compiler.compileSources', () => {
+      	test('exposes a single keyed source through both artifact getters', () => {
+      		const compiler = new Compiler({ cacheEnabled: false })
+      		const output = compiler.compileSources({ 'InlineExample.sol': INLINE_SOURCE })
+      		expect(output.artifact?.sourcePath).toBe('InlineExample.sol')
+      		expect(output.artifact?.toJson()).toStrictEqual(output.artifacts['InlineExample.sol']?.toJson())
+      		const saved = output.toJson().artifact?.contracts?.InlineExample
+      		expect(Array.isArray(saved?.creationBytecode?.bytes)).toBe(true)
+      		expect(Array.isArray(saved?.deployedBytecode?.bytes)).toBe(true)
+      	})
+      
       	test('compiles multiple solidity entries by path', () => {
       		const compiler = new Compiler({ cacheEnabled: false })
       		const output = compiler.compileSources({
@@ -2827,6 +2763,7 @@
       			'WarningContract.sol': WARNING_SOURCE,
       		})
       
+      		expect(output.artifact).toBeUndefined()
       		const names = flattenContracts(output).map((contract) => contract.name)
       		expect(names).toEqual(expect.arrayContaining(['InlineExample', 'WarningContract']))
       	})
@@ -3131,9 +3068,10 @@
       	test('creates default state from name', () => {
       		const contract = new Contract({ name: 'Manual' })
       		const snapshot = contract.toJson()
-      		expect(snapshot.name).toBe('Manual')
-      		expect(snapshot.address).toBeUndefined()
-      		expect(snapshot.creationBytecode).toBeUndefined()
+      		expect(contract.address).toBeNull()
+      		expect(contract.creationBytecode).toBeNull()
+      		expect(contract.deployedBytecode).toBeNull()
+      		expect(snapshot).toStrictEqual({ name: 'Manual' })
       	})
       
       	test('fromSolcOutput hydrates compiler metadata', () => {
@@ -3207,7 +3145,13 @@
       		const snapshot = base.toJson()
       
       		const cloned = new Contract(snapshot)
-      		expect(cloned.toJson()).toMatchObject(snapshot)
+      		expect(cloned.toJson()).toStrictEqual(snapshot)
+      		for (const field of ['creationBytecode', 'deployedBytecode'] as const) {
+      			expect(Array.isArray(snapshot[field]?.bytes)).toBe(true)
+      			expect(base[field]?.bytes).toBeInstanceOf(Uint8Array)
+      			expect(cloned[field]?.bytes).toBeInstanceOf(Uint8Array)
+      			expect(Array.from(cloned[field]!.bytes)).toEqual(snapshot[field]!.bytes)
+      		}
       	})
       
       	test('mutators preserve immutability and allow clearing optional fields', () => {
@@ -3224,9 +3168,12 @@
       		expect(cleared.address).toBeNull()
       		expect(cleared.creationBytecode).toBeNull()
       		expect(cleared.deployedBytecode).toBeNull()
-      		expect(cleared.toJson().address).toBeUndefined()
-      		expect(cleared.toJson().creationBytecode).toBeUndefined()
-      		expect(cleared.toJson().deployedBytecode).toBeUndefined()
+      		expect(cleared.toJson()).toStrictEqual({ name: 'Immutable' })
+      		const reset = original.withAddress(null).withCreationBytecode(null).withDeployedBytecode()
+      		expect(reset.address).toBeNull()
+      		expect(reset.creationBytecode).toBeNull()
+      		expect(reset.deployedBytecode).toBeNull()
+      		expect(reset.toJson()).toStrictEqual({ name: 'Immutable' })
       	})
       
       	test('rejects invalid hex bytecode strings', () => {
@@ -3768,6 +3715,8 @@
       	type CompilerError,
       	Contract,
       	type ContractBytecode,
+      	type ContractBytecodeJson,
+      	type ContractState,
       	type SourceArtifacts,
       } from '../build/index.js'
       
@@ -3820,8 +3769,12 @@
       		true
       	>
       >
-      type _SingleFilesSuccessArtifact = Expect<Equal<SingleFilesSuccess['artifact'], never>>
-      type _SingleFilesFailureArtifact = Expect<Equal<SingleFilesFailure['artifact'], never>>
+      type _SingleFilesSuccessArtifact = Expect<
+      	Equal<SingleFilesSuccess['artifact'], SourceArtifacts<SinglePath[number]> | undefined>
+      >
+      type _SingleFilesFailureArtifact = Expect<
+      	Equal<SingleFilesFailure['artifact'], SourceArtifacts<SinglePath[number]> | undefined>
+      >
       type _SingleFilesSuccessErrors = Expect<Equal<SingleFilesSuccess['errors'], undefined>>
       type _SingleFilesFailureErrors = Expect<Equal<SingleFilesFailure['errors'], ReadonlyArray<CompilerError>>>
       
@@ -3874,7 +3827,13 @@
       	>
       >
       
+      type _MultiFilesSuccessArtifact = Expect<
+      	Equal<MultiFilesSuccess['artifact'], SourceArtifacts<MultiPath[number]> | undefined>
+      >
       type _MultiFilesSuccessErrors = Expect<Equal<MultiFilesSuccess['errors'], undefined>>
+      type _MultiFilesFailureArtifact = Expect<
+      	Equal<MultiFilesFailure['artifact'], SourceArtifacts<MultiPath[number]> | undefined>
+      >
       type _MultiFilesFailureErrors = Expect<Equal<MultiFilesFailure['errors'], ReadonlyArray<CompilerError>>>
       
       type SourcesUnion = CompileOutput<false, SourcePaths> | CompileOutput<true, SourcePaths>
@@ -3932,6 +3891,12 @@
       
       type _SingleSourceSuccessArtifact = Expect<Equal<SingleSourceSuccess['artifact'], SourceArtifacts>>
       type _SingleSourceFailureArtifact = Expect<Equal<SingleSourceFailure['artifact'], SourceArtifacts | undefined>>
+      type _SingleSourceSuccessArtifacts = Expect<
+      	Equal<SingleSourceSuccess['artifacts'], Readonly<Record<string, SourceArtifacts>>>
+      >
+      type _SingleSourceFailureArtifacts = Expect<
+      	Equal<SingleSourceFailure['artifacts'], Readonly<Partial<Record<string, SourceArtifacts>>>>
+      >
       type _SingleSourceSuccessErrors = Expect<Equal<SingleSourceSuccess['errors'], undefined>>
       type _SingleSourceFailureErrors = Expect<Equal<SingleSourceFailure['errors'], ReadonlyArray<CompilerError>>>
       
@@ -3952,7 +3917,9 @@
       type _ProjectFailureArtifacts = Expect<
       	Equal<ProjectFailure['artifacts'], Readonly<Partial<Record<string, SourceArtifacts>>>>
       >
+      type _ProjectSuccessArtifact = Expect<Equal<ProjectSuccess['artifact'], SourceArtifacts | undefined>>
       type _ProjectSuccessErrors = Expect<Equal<ProjectSuccess['errors'], undefined>>
+      type _ProjectFailureArtifact = Expect<Equal<ProjectFailure['artifact'], SourceArtifacts | undefined>>
       type _ProjectFailureErrors = Expect<Equal<ProjectFailure['errors'], ReadonlyArray<CompilerError>>>
       
       type _TypeGuardAccessible = Expect<
@@ -3970,12 +3937,12 @@
       // Contract type inference
       // -----------------------------------------------------------------------------
       
-      const bytecodeBytes = undefined as unknown as Uint8Array | `0x${string}` | string
+      const bytecodeBytes = new Uint8Array([1, 2]) as Uint8Array | string
       
       const contractNameOnly = new Contract({ name: 'ContractNameOnly' })
       type ContractNameOnly = typeof contractNameOnly
       type ContractNameOnlyState = ContractInstanceState<ContractNameOnly>
-      type _ContractNameOnlyAddressGetter = Expect<Equal<ContractNameOnly['address'], undefined>>
+      type _ContractNameOnlyAddressGetter = Expect<Equal<ContractNameOnly['address'], null>>
       type _ContractNameOnlyStateAddress = Expect<Equal<ContractNameOnlyState['address'], undefined>>
       type _ContractNameOnlyJsonMatchesState = Expect<Equal<ReturnType<ContractNameOnly['toJson']>, ContractNameOnlyState>>
       
@@ -3994,14 +3961,14 @@
       })
       type ContractWithNullAddress = typeof contractWithNullAddress
       type _ContractWithNullAddressGetter = Expect<Equal<ContractWithNullAddress['address'], null>>
-      type _ContractWithNullAddressState = Expect<Equal<ContractInstanceState<ContractWithNullAddress>['address'], null>>
+      type _ContractWithNullAddressState = Expect<Equal<ContractInstanceState<ContractWithNullAddress>['address'], undefined>>
       
       const contractWithExplicitUndefinedAddress = new Contract({
       	name: 'ContractWithExplicitUndefinedAddress',
       	address: undefined,
       })
       type _ContractWithExplicitUndefinedAddressGetter = Expect<
-      	Equal<(typeof contractWithExplicitUndefinedAddress)['address'], undefined>
+      	Equal<(typeof contractWithExplicitUndefinedAddress)['address'], null>
       >
       
       const contractWithAddressMutation = new Contract({
@@ -4014,7 +3981,7 @@
       >
       
       const contractWithAddressCleared = contractWithAddressMutation.withAddress(undefined)
-      type _ContractWithAddressClearedGetter = Expect<Equal<(typeof contractWithAddressCleared)['address'], undefined>>
+      type _ContractWithAddressClearedGetter = Expect<Equal<(typeof contractWithAddressCleared)['address'], null>>
       
       const contractWithAddressSetNull = contractWithAddressMutation.withAddress(null)
       type _ContractWithAddressSetNullGetter = Expect<Equal<(typeof contractWithAddressSetNull)['address'], null>>
@@ -4026,7 +3993,7 @@
       	Equal<(typeof contractWithCreationBytecode)['creationBytecode'], ContractBytecode>
       >
       type _ContractWithCreationBytecodeState = Expect<
-      	Equal<ContractInstanceState<typeof contractWithCreationBytecode>['creationBytecode'], ContractBytecode>
+      	Equal<ContractInstanceState<typeof contractWithCreationBytecode>['creationBytecode'], ContractBytecodeJson>
       >
       
       const contractWithCreationBytecodeNull = new Contract({
@@ -4043,7 +4010,7 @@
       	Equal<(typeof contractWithCreationBytecodeHex)['creationBytecode'], ContractBytecode>
       >
       type _ContractWithCreationBytecodeHexState = Expect<
-      	Equal<ContractInstanceState<typeof contractWithCreationBytecodeHex>['creationBytecode'], ContractBytecode>
+      	Equal<ContractInstanceState<typeof contractWithCreationBytecodeHex>['creationBytecode'], ContractBytecodeJson>
       >
       
       const contractWithDeployedBytecode = new Contract({
@@ -4067,7 +4034,7 @@
       	Equal<(typeof contractWithDeployedBytecodeHex)['deployedBytecode'], ContractBytecode>
       >
       type _ContractWithDeployedBytecodeHexState = Expect<
-      	Equal<ContractInstanceState<typeof contractWithDeployedBytecodeHex>['deployedBytecode'], ContractBytecode>
+      	Equal<ContractInstanceState<typeof contractWithDeployedBytecodeHex>['deployedBytecode'], ContractBytecodeJson>
       >
       
       const contractFromSolc = Contract.fromSolcContractOutput('ContractFromSolc', {} as object)
@@ -4092,6 +4059,36 @@
       type _ContractFromSolcWithMutationState = Expect<
       	Equal<ContractInstanceState<typeof contractFromSolcWithMutation>['address'], `0x${string}`>
       >
+      
+      const full = contractWithCreationBytecodeHex.withDeployedBytecode(new Uint8Array([1, 2]))
+      const saved = full.toJson()
+      const restored = new Contract(saved)
+      type _SavedCreationBytes = Expect<Equal<typeof saved.creationBytecode.bytes, number[]>>
+      type _SavedDeployedBytes = Expect<Equal<typeof saved.deployedBytecode.bytes, number[]>>
+      type _RestoredCreationBytes = Expect<Equal<typeof restored.creationBytecode.bytes, Uint8Array>>
+      type _RestoredDeployedBytes = Expect<Equal<typeof restored.deployedBytecode.bytes, Uint8Array>>
+      type _RoundTrip = Expect<Equal<ReturnType<typeof restored.toJson>, typeof saved>>
+      const fromLive = new Contract({ name: 'Copy', creationBytecode: restored.creationBytecode })
+      type _LiveInputSerialises = Expect<Equal<ReturnType<typeof fromLive.toJson>['creationBytecode'], ContractBytecodeJson>>
+      
+      const cleared = full.withCreationBytecode().withDeployedBytecode(undefined)
+      type _MissingGetter = Expect<Equal<typeof cleared.creationBytecode, null>>
+      type _UndefinedGetter = Expect<Equal<typeof cleared.deployedBytecode, null>>
+      type _ClearedSnapshot = Expect<Equal<ReturnType<typeof cleared.toJson>, { name: string }>>
+      type _NullSnapshot = Expect<
+      	Equal<ReturnType<typeof contractWithCreationBytecodeNull.toJson>['creationBytecode'], undefined>
+      >
+      type _SolcGetter = Expect<Equal<typeof contractFromSolc.creationBytecode, ContractBytecode | null>>
+      type _SolcSnapshot = Expect<Equal<ContractFromSolcState['creationBytecode'], ContractBytecodeJson | undefined>>
+      type _SolcSnapshotShape = Expect<Equal<ContractFromSolcState, ContractState>>
+      type _SourceSnapshot = Expect<
+      	Equal<
+      		NonNullable<ReturnType<SourceArtifacts['toJson']>['contracts']>[string]['deployedBytecode'],
+      		ContractBytecodeJson | undefined
+      	>
+      >
+      const restoredSolc = new Contract(contractFromSolc.toJson())
+      type _RestoredSolcGetter = Expect<Equal<typeof restoredSolc.deployedBytecode, ContractBytecode | null>>
     </spec-file>
 
   </test-suite>

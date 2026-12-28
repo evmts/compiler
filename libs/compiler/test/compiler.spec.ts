@@ -237,6 +237,7 @@ describe('Compiler.compileSource with Solidity strings', () => {
 
 		expect(output.hasCompilerErrors()).toBe(false)
 		expect(output.errors).toBeUndefined()
+		expect(Object.values(output.artifacts).map((source) => source?.toJson())).toEqual([output.artifact?.toJson()])
 		const contracts = flattenContracts(output)
 		expect(contracts).toHaveLength(1)
 		const [contract] = contracts
@@ -476,6 +477,16 @@ describe('Compiler.compileSource with AST and Yul inputs', () => {
 })
 
 describe('Compiler.compileSources', () => {
+	test('exposes a single keyed source through both artifact getters', () => {
+		const compiler = new Compiler({ cacheEnabled: false })
+		const output = compiler.compileSources({ 'InlineExample.sol': INLINE_SOURCE })
+		expect(output.artifact?.sourcePath).toBe('InlineExample.sol')
+		expect(output.artifact?.toJson()).toStrictEqual(output.artifacts['InlineExample.sol']?.toJson())
+		const saved = output.toJson().artifact?.contracts?.InlineExample
+		expect(Array.isArray(saved?.creationBytecode?.bytes)).toBe(true)
+		expect(Array.isArray(saved?.deployedBytecode?.bytes)).toBe(true)
+	})
+
 	test('compiles multiple solidity entries by path', () => {
 		const compiler = new Compiler({ cacheEnabled: false })
 		const output = compiler.compileSources({
@@ -483,6 +494,7 @@ describe('Compiler.compileSources', () => {
 			'WarningContract.sol': WARNING_SOURCE,
 		})
 
+		expect(output.artifact).toBeUndefined()
 		const names = flattenContracts(output).map((contract) => contract.name)
 		expect(names).toEqual(expect.arrayContaining(['InlineExample', 'WarningContract']))
 	})
