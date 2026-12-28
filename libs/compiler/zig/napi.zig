@@ -197,25 +197,40 @@ fn loadFiles(a: Allocator, io: std.Io, req: Request, language: *tevm.Language, p
             if (language.* == .solidity_ast or lang == .solidity_ast) return error.MixedInput;
             return error.MixedLanguages;
         }
-        const name = if (project != null and project.?.layout != .synthetic and lang == .solidity)
-            try project.?.sourceName(a, canonical)
-        else
-            canonical;
-        sources[count] = .{ .path = name, .content = bytes };
+        sources[count] = .{ .path = canonical, .content = bytes };
         count += 1;
     }
-    return sources[0..count];
+    const inputs = sources[0..count];
+    if (project != null and project.?.layout != .synthetic and language.* == .solidity) {
+        // solc drops leading parent components when resolving a relative
+        // import. A request spanning project roots needs one absolute
+        // coordinate system, including for the importing file.
+        const names = try a.alloc(String, count);
+        for (inputs, names) |source, *name| {
+            name.* = try project.?.sourceName(a, source.path);
+            if (std.fs.path.isAbsolute(name.*)) return inputs;
+        }
+        for (inputs, names) |*source, name| source.path = name;
+    }
+    return inputs;
 }
 
-fn compileInputs(s: *Session, a: Allocator, language: tevm.Language, sources: []const tevm.Source, supplied: tevm.Settings, project_paths: bool, token: ?u32) !?tevm.Output {
+fn compileInputs(s: *Session, a: Allocator, language: tevm.Language, sources: []const tevm.Source, supplied: tevm.Settings, kind: tevm.Project.SourceKind, token: ?u32) !?tevm.Output {
     const compiler = &s.compiler;
-    const settings = if (project_paths and language == .solidity and s.project != null and s.project.?.layout != .synthetic)
-        try s.project.?.fileSettings(a, supplied)
+    const settings = if (language == .solidity and s.project != null and s.project.?.layout != .synthetic)
+        switch (kind) {
+            .files => try s.project.?.diskSettings(a, supplied, sources),
+            .inline_source => try s.project.?.fileSettings(a, supplied),
+            .virtual => supplied,
+        }
     else
         supplied;
-    if (language == .solidity and s.project != null and s.project.?.layout != .synthetic and compiler.options.base_path != null)
-        return try s.project.?.compileResolved(a, compiler, sources, supplied, settings);
-    var result = (try compiler.compileWithMemo(language, sources, settings, token)) orelse return null;
+    if (language == .solidity and s.project != null and compiler.options.base_path != null)
+        return try s.project.?.compileResolved(a, compiler, sources, supplied, settings, kind);
+    var result = (compiler.compileWithMemo(language, sources, settings, token) catch |err| {
+        if (err == error.FileNotFound and language == .vyper) return error.VyperNotFound;
+        return err;
+    }) orelse return null;
     const project = s.project orelse return result;
     if (language != .solidity or project.layout == .synthetic or compiler.options.base_path != null) return result;
     for (result.diagnostics) |diagnostic| {
@@ -224,7 +239,7 @@ fn compileInputs(s: *Session, a: Allocator, language: tevm.Language, sources: []
         const options = try project.resolverOptions(a, compiler.options);
         var resolver = tevm.Compiler(.{}).init(gpa, compiler.io, options);
         defer resolver.deinit();
-        return try project.compileResolved(a, &resolver, sources, supplied, settings);
+        return try project.compileResolved(a, &resolver, sources, supplied, settings, kind);
     }
     return result;
 }
@@ -262,7 +277,7 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
             }
             if (req.op == .files) sources = try loadFiles(a, compiler.io, req, &language, project);
             var out = switch (req.op) {
-                .compile, .files => (try compileInputs(s, a, language, sources, if (req.op == .files and language == .vyper) req.vyper_settings else req.settings, req.op == .files or req.@"inline", if (req.op == .files or use_virtual or req.build_info) null else req.token)) orelse return "null",
+                .compile, .files => (try compileInputs(s, a, language, sources, if (req.op == .files and language == .vyper) req.vyper_settings else req.settings, if (req.op == .files) .files else if (req.@"inline") .inline_source else .virtual, if (req.op == .files or use_virtual or req.build_info) null else req.token)) orelse return "null",
                 .project => try (s.project orelse return error.MissingProject).compileProject(compiler, req.settings),
                 .contract => try (s.project orelse return error.MissingProject).compileContract(compiler, req.target, req.settings),
                 else => unreachable,
@@ -362,6 +377,11 @@ fn invokeRequest(env: Env, info: Info) !?Value {
     s.compiler.options.failure_log = &failure.writer;
     defer s.compiler.options.failure_log = null;
     const bytes_out = dispatch(s, a, req) catch |err| {
+        if (err == error.VyperNotFound) {
+            const message = try std.fmt.allocPrintSentinel(a, "Failed to initialise Vyper compiler at {s}: file not found. Ensure `vyper` is installed and available on your PATH.", .{s.compiler.options.vyper}, 0);
+            _ = napi_throw_error(env, "FileNotFound", message.ptr);
+            return null;
+        }
         const detail = std.mem.trim(u8, failure.written(), " \t\r\n");
         if (err != error.CompilerProcessFailed or detail.len == 0) return err;
         const message = try std.fmt.allocPrintSentinel(a, "Compiler process failed: {s}", .{detail[0..@min(4096, detail.len)]}, 0);

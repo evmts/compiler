@@ -199,7 +199,8 @@ for solc to diagnose. With `.strategy = .replace`, matching functions
 use canonical syntax signatures, so replacing `get(uint)` preserves
 `get(address)`. Replacement and internal selectors distinguish `address`
 from `address payable`. An exact Solidity signature takes precedence. An ABI-style
-`address` selector can also match external `address payable` parameters. Other named declarations match on kind and name.
+`address` selector can also match external `address payable` parameters. Event overloads match by parameter type, ignoring parameter names and
+`indexed`. A single event and other named declarations match on kind and name.
 
 Edge instrumentation inserts hooks on entry, immediately before explicit
 returns and at fallthrough. Entry snippets are included when looking for
@@ -263,7 +264,11 @@ To publish a successful output, call
 `project.writeArtifacts(allocator, io, output)`. Enable `capture_input` in
 the compiler options to also use
 `project.writeBuildInfo(allocator, io, "0.8.30", output)`. Pass the actual
-compiler version. Both operations publish files atomically in the project's
+compiler version. When recording a build, the resolver adds callback-loaded dependencies
+to the standard JSON input and recompiles. The record can then be replayed
+without the project directory. This costs an additional compiler invocation
+only when dependencies were absent from the supplied input. Both operations
+publish files atomically in the project's
 artifact and build-info directories. You can call them on cache hits.
 Identical files retain their timestamps. Use `Project.virtualSourcePath` and
 `writeVirtualArtifacts` for inline Solidity in synthetic workspaces.
@@ -273,13 +278,19 @@ project version must match the executable. If a source import is missing
 from the enumerated graph, the project resolves it through solc with
 project-specific base, library and allowed paths. This also applies to
 inline Solidity on the Foundry and Hardhat Node compilers. Search paths
-are deduplicated after canonicalization. This requires trusted
+are deduplicated after canonicalization. If explicitly supplied disk files
+span projects, the Node binding keeps all their canonical names absolute.
+An absolute import of a supplied project unit resolves to that unit, including
+when a remapping produced the absolute name. This requires trusted
 project configuration. Such results bypass the memory cache.
 
 For Vyper, the Node compiler supplies project library directories as search
 roots for `.vy` modules and `.vyi` interfaces. `libraryPaths` replaces those
 roots for that request. An empty list clears them. Explicit `searchPaths` in
-`vyperSettings` and `includePaths` still apply.
+`vyperSettings` and `includePaths` still apply. In-memory Vyper inputs keep
+the virtual root when project library directories are added. Nested Solidity
+output selections drop unsupported source maps and link and immutable
+references. Native Vyper output lists pass through unchanged.
 
 Use `Solc.isInstalled(allocator, io, svm_root, "0.8.30")` to check a trusted
 SVM directory. `Solc.install` takes the same arguments. It downloads a missing

@@ -13,6 +13,7 @@ const path = std.fs.path;
 const Project = @This();
 
 pub const Layout = enum { synthetic, foundry, hardhat };
+pub const SourceKind = enum { files, inline_source, virtual };
 
 pub const Paths = struct {
     root: String,
@@ -56,11 +57,15 @@ const StandardSettings = struct {
     evmVersion: ?String = null,
     viaIR: ?bool = null,
     remappings: []const String = &.{},
+    // Validate the shape before forwarding these optional settings to a
+    // client. Broken build records must not partially override defaults.
+    outputSelection: ?std.json.ArrayHashMap(std.json.ArrayHashMap([]const String)) = null,
+    libraries: ?std.json.ArrayHashMap(std.json.ArrayHashMap(String)) = null,
 };
 
 const BuildInfo = struct {
     solcVersion: ?String = null,
-    input: struct { settings: ?std.json.Value = null } = .{},
+    input: struct { settings: std.json.Value },
 };
 
 io: Io,
@@ -111,16 +116,16 @@ pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project
                 // The historical adapter is pinned to foundry-config 0.2.0.
                 .optimizer = .{ .enabled = profile.optimizer orelse true, .runs = profile.optimizer_runs orelse 200 },
                 .evm_version = profile.evm_version orelse profile.evm.version orelse "paris",
-                .via_ir = profile.via_ir,
+                .via_ir = profile.via_ir orelse false,
                 .remappings = profile.remappings,
             };
             settings.remappings = try foundryRemappings(a, io, dir, profile);
         },
         .hardhat => if (try latestBuildInfo(a, io, build_infos)) |info| hardhat: {
-            const opts = if (info.input.settings) |raw| std.json.parseFromValueLeaky(StandardSettings, a, raw, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+            const opts = std.json.parseFromValueLeaky(StandardSettings, a, info.input.settings, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
                 error.OutOfMemory => return err,
                 else => break :hardhat,
-            } else StandardSettings{};
+            };
             if (info.solcVersion) |v| version = @import("Solc.zig").releaseVersion(v) catch break :hardhat;
             standard = info.input.settings;
             settings = .{
@@ -798,11 +803,19 @@ pub fn fileSettings(self: Project, scratch: Allocator, settings: Input.Settings)
     return self.settingsFor(scratch, settings, .{});
 }
 
+pub fn diskSettings(self: Project, scratch: Allocator, settings: Input.Settings, sources: []const Input.Source) !Input.Settings {
+    if (settings.json == null or sources.len == 0 or !path.isAbsolute(sources[0].path)) return self.fileSettings(scratch, settings);
+    const names = try scratch.alloc(String, sources.len);
+    for (sources, names) |src, *name| name.* = src.path;
+    return self.settingsFor(scratch, settings, .{ .files = names });
+}
+
 fn settingsFor(self: Project, scratch: Allocator, settings: Input.Settings, selection: Selection) !Input.Settings {
     if (settings.json == null) return settings;
     var obj = try settings.standardObject(scratch);
     var changed = false;
     var search: ?[]const String = null;
+    var physical_files: ?[]const String = null;
     var resolved: []const String = undefined;
     for ([_]String{ "libraries", "outputSelection", "modelChecker" }) |key| {
         const files = keyedFiles(&obj, key) orelse continue;
@@ -820,6 +833,9 @@ fn settingsFor(self: Project, scratch: Allocator, settings: Input.Settings, sele
                 if (selection.dependency) |dep| {
                     if (std.mem.eql(u8, dep.physical, physical)) break :blk dep.source.path;
                 }
+                for (selection.files) |unit| {
+                    if (std.mem.eql(u8, unit, physical)) break :blk unit;
+                }
                 const absolute = try path.resolveAlloc(scratch, &.{name});
                 const direct = try self.sourceName(scratch, absolute);
                 for (selection.files) |unit| {
@@ -829,18 +845,17 @@ fn settingsFor(self: Project, scratch: Allocator, settings: Input.Settings, sele
                 for (selection.files) |unit| {
                     if (std.mem.eql(u8, unit, canonical)) break :blk canonical;
                 }
+                // Links may occur anywhere under a source root, including
+                // links to individual files. Resolve the selected inventory
+                // lazily, at most once across all three settings maps.
                 if (selection.files.len != 0) {
-                    for ([_]String{ self.paths.sources, self.paths.tests, self.paths.scripts }) |dir| {
-                        const real = Dir.cwd().realPathFileAlloc(self.io, dir, scratch) catch |err| switch (err) {
-                            error.FileNotFound, error.NotDir => continue,
-                            else => return err,
-                        };
-                        if (!within(real, physical)) continue;
-                        const alias = try self.sourceName(scratch, try path.join(scratch, &.{ dir, std.mem.trimStart(u8, physical[real.len..], path.sep_str) }));
-                        for (selection.files) |unit| {
-                            if (std.mem.eql(u8, unit, alias)) break :blk alias;
-                        }
+                    if (physical_files == null) physical_files = try self.canonicalPaths(scratch, selection.files);
+                    var first: ?String = null;
+                    for (selection.files, physical_files.?) |unit, real| {
+                        if (!std.mem.eql(u8, physical, real)) continue;
+                        if (first == null) first = unit else try addAlias(scratch, &mapped, files.*, unit, entry);
                     }
+                    if (first) |unit| break :blk unit;
                 }
                 // Imports keep their logical spelling through a linked package.
                 // A bare name must never shadow a different project input.
@@ -948,16 +963,50 @@ fn importedSettings(self: Project, a: Allocator, options: Options, units: []cons
     return .{ .json = try std.json.Stringify.valueAlloc(a, corrected, .{}) };
 }
 
-const Graph = struct { output: Output, inputs: []const Input.Source };
+const Alias = struct { absolute: String, unit: String };
+
+// An explicitly supplied file has exactly one Solidity identity. If
+// solc also asks for its absolute name, map that import back to the
+// supplied unit. A remapping applies only once, so match the original
+// spelling of any configured prefix that produced this absolute name.
+fn aliasImports(a: Allocator, settings: Input.Settings, aliases: []const Alias) !Input.Settings {
+    var values = try settings.standardObject(a);
+    const mappings = try values.object.getOrPut(a, "remappings");
+    if (!mappings.found_existing) mappings.value_ptr.* = .{ .array = std.json.Array.init(a) };
+    if (mappings.value_ptr.* != .array) return error.InvalidRemapping;
+    const list = &mappings.value_ptr.array;
+    const original = try a.dupe(std.json.Value, list.items);
+    for (aliases) |alias| {
+        const absolute = alias.absolute;
+        const unit = alias.unit;
+        for (original) |value| {
+            if (value != .string) continue;
+            const sep = std.mem.findScalar(u8, value.string, '=') orelse continue;
+            const target = value.string[sep + 1 ..];
+            if (!path.isAbsolute(target) or !std.mem.startsWith(u8, absolute, target)) continue;
+            const entry = try std.fmt.allocPrint(a, "{s}{s}={s}", .{ value.string[0..sep], absolute[target.len..], unit });
+            try list.append(.{ .string = entry });
+        }
+        try list.append(.{ .string = try std.fmt.allocPrint(a, "{s}={s}", .{ absolute, unit }) });
+    }
+    return .{ .json = try std.json.Stringify.valueAlloc(a, values, .{}) };
+}
+
+const Graph = struct { output: Output, inputs: []const Input.Source, settings: Input.Settings };
 
 /// solc can prefix even an absolute name with --base-path. Supply
 /// missing absolute units explicitly, following its diagnostics in batches.
 /// Never expand the set of permitted directories to make an import work.
-fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const Input.Source, settings: Input.Settings) !Graph {
+fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const Input.Source, requested: Input.Settings, kind: SourceKind) !Graph {
+    var settings = requested;
     var result = try compiler.compileSources(.solidity, initial, settings);
     for (result.diagnostics) |d| {
         if (path.isAbsolute(d.missingImport() orelse continue)) break;
-    } else return .{ .output = result, .inputs = initial };
+    } else {
+        const graph = result.raw.object.get("sources");
+        if (!compiler.options.capture_input or result.hasCompilerErrors() or graph == null or graph.?.object.count() <= initial.len)
+            return .{ .output = result, .inputs = initial, .settings = settings };
+    }
 
     var sources: std.ArrayList(Input.Source) = .empty;
     var seen: std.StringHashMapUnmanaged(void) = .empty;
@@ -974,8 +1023,10 @@ fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const
             remaining -|= src.content.len;
         }
     }
+    var aliases: std.ArrayList(Alias) = .empty;
     while (true) {
         const before = sources.items.len;
+        aliases.clearRetainingCapacity();
         {
             errdefer result.deinit();
             for (result.diagnostics) |d| {
@@ -983,11 +1034,31 @@ fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const
                 if (!path.isAbsolute(key) or seen.contains(key)) continue;
                 const owned = try a.dupe(u8, key);
                 try seen.put(a, owned, {});
+                if (kind == .files) {
+                    const unit = try self.sourceName(a, owned);
+                    if (!path.isAbsolute(unit) and seen.contains(unit)) {
+                        try aliases.append(a, .{ .absolute = owned, .unit = unit });
+                        continue;
+                    }
+                }
                 const dep = try self.dependency(a, search, allowed, owned, &remaining) orelse continue;
                 try sources.append(a, dep.source);
             }
+            if (aliases.items.len != 0) settings = try aliasImports(a, settings, aliases.items);
+            // A build record must replay without filesystem callbacks.
+            // Supply the observed dependency graph and compile it again
+            // before capturing the input. Never patch a finished record.
+            if (compiler.options.capture_input and !result.hasCompilerErrors()) {
+                if (result.raw.object.get("sources")) |graph| for (graph.object.keys()) |key| {
+                    if (seen.contains(key)) continue;
+                    const owned = try a.dupe(u8, key);
+                    try seen.put(a, owned, {});
+                    const dep = try self.dependency(a, search, allowed, owned, &remaining) orelse return error.MissingCompilerInput;
+                    try sources.append(a, dep.source);
+                };
+            }
         }
-        if (before == sources.items.len) return .{ .output = result, .inputs = sources.items };
+        if (aliases.items.len == 0 and before == sources.items.len) return .{ .output = result, .inputs = sources.items, .settings = settings };
         result.deinit();
         result = try compiler.compileSources(.solidity, sources.items, settings);
     }
@@ -995,10 +1066,10 @@ fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const
 
 /// Use the active project's resolver. Retry settings at most once if
 /// the graph contains a missing alias. Only the final output is published.
-pub fn compileResolved(self: Project, a: Allocator, compiler: anytype, units: []const Input.Source, requested: Input.Settings, sent: Input.Settings) !Output {
-    const graph = try self.compileGraph(a, compiler, units, sent);
+pub fn compileResolved(self: Project, a: Allocator, compiler: anytype, units: []const Input.Source, requested: Input.Settings, sent: Input.Settings, kind: SourceKind) !Output {
+    const graph = try self.compileGraph(a, compiler, units, sent, kind);
     var result = graph.output;
-    const retry = self.importedSettings(a, compiler.options, units, requested, sent, result) catch |err| {
+    const retry = self.importedSettings(a, compiler.options, units, requested, graph.settings, result) catch |err| {
         result.deinit();
         return err;
     };
@@ -1041,11 +1112,11 @@ fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings,
         const options = try self.resolverOptions(scratch.allocator(), compiler.options);
         var resolver = @TypeOf(compiler.*).init(a, compiler.io, options);
         defer resolver.deinit();
-        return withSelection(try self.compileResolved(scratch.allocator(), &resolver, &.{dep.source}, defaults, settings), selection.entry);
+        return withSelection(try self.compileResolved(scratch.allocator(), &resolver, &.{dep.source}, defaults, settings, .files), selection.entry);
     }
     const selected = selection.files;
     const units = try compiler.readFiles(scratch.allocator(), root, selected, .solidity);
-    if (compiler.options.base_path != null) return withSelection(try self.compileResolved(scratch.allocator(), compiler, units, defaults, settings), selection.entry);
+    if (compiler.options.base_path != null) return withSelection(try self.compileResolved(scratch.allocator(), compiler, units, defaults, settings, .files), selection.entry);
     var result = try compiler.compileSources(.solidity, units, settings);
     // A project can import a library outside the enumerated source tree.
     // Let solc resolve that import under the explicit project root. A disk
@@ -1056,7 +1127,7 @@ fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings,
         const options = try self.resolverOptions(scratch.allocator(), compiler.options);
         var resolver = @TypeOf(compiler.*).init(a, compiler.io, options);
         defer resolver.deinit();
-        return withSelection(try self.compileResolved(scratch.allocator(), &resolver, units, defaults, settings), selection.entry);
+        return withSelection(try self.compileResolved(scratch.allocator(), &resolver, units, defaults, settings, .files), selection.entry);
     }
     return withSelection(result, selection.entry);
 }

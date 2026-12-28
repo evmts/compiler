@@ -87,22 +87,47 @@ fn adjustJson(obj: *Value, v: Version) void {
     }
 }
 
+// The binding accepts both native Vyper output lists and Foundry's
+// nested Solidity selectors. Only the latter need the Rust adapter's
+// exclusions. Do not remove a native Vyper source map on request.
+fn vyperSelection(selection: *Value) !void {
+    if (selection.* != .object) return;
+    for (selection.object.values()) |*group| {
+        if (group.* != .object) continue;
+        for (group.object.values()) |*outputs| {
+            if (outputs.* != .array) continue;
+            if (outputs.array.items.len == 0) try outputs.array.append(.{ .string = "abi" });
+            var count: usize = 0;
+            items: for (outputs.array.items) |item| {
+                if (item == .string) {
+                    for ([_]String{ "evm.bytecode.sourceMap", "evm.deployedBytecode.sourceMap", "evm.bytecode.linkReferences", "evm.deployedBytecode.linkReferences", "evm.deployedBytecode.immutableReferences" }) |unsupported| {
+                        if (std.mem.eql(u8, item.string, unsupported)) continue :items;
+                    }
+                }
+                outputs.array.items[count] = item;
+                count += 1;
+            }
+            outputs.array.items.len = count;
+        }
+    }
+}
+
 pub fn encode(a: Allocator, language: Input.Language, sources: []const Input.Source, settings: Input.Settings, version: ?Version) ![]u8 {
     const normalize = if (version) |v| older(v, 8, 29) else false;
     if (language == .vyper) {
-        if (settings.json != null) for (sources) |source| {
-            if (!Input.isVyperInterface(source.path)) continue;
+        if (settings.json != null) {
             var arena = std.heap.ArenaAllocator.init(a);
             defer arena.deinit();
             const scratch = arena.allocator();
             var obj = try settings.standardObject(scratch);
             const selection = field(&obj, "outputSelection");
+            if (selection) |value| try vyperSelection(value);
             for (sources) |unit| {
                 if (Input.isVyperInterface(unit.path)) drop(selection, unit.path);
             }
             const json = try std.json.Stringify.valueAlloc(scratch, obj, .{});
             return Input.encode(a, language, sources, .{ .json = json });
-        };
+        }
         return Input.encode(a, language, sources, settings);
     }
     if (language != .yul and !normalize) return Input.encode(a, language, sources, settings);
@@ -180,4 +205,21 @@ test "Vyper interfaces never become contracts or explicit output targets" {
     try t.expect(contracts.contains("B.vy") and outputs.contains("B.vy"));
     try t.expectEqualStrings("iface", interfaces.get("pkg/A.vyi").?.object.get("content").?.string);
     try t.expectEqualStrings("other", interfaces.get("C.vyi").?.object.get("content").?.string);
+}
+
+test "Vyper strips unsupported Foundry selectors and preserves native output lists" {
+    const t = std.testing;
+    const input = Input.Settings{ .json =
+        \\{"outputSelection":{"A.vy":{"*":["abi","evm.bytecode.sourceMap","evm.bytecode.linkReferences","evm.deployedBytecode.sourceMap","evm.deployedBytecode.linkReferences","evm.deployedBytecode.immutableReferences"],"Other":[]},"B.vy":["evm.bytecode.sourceMap"]}}
+    };
+    const encoded = try encode(t.allocator, .vyper, &.{ .{ .path = "A.vy", .content = "x: uint256" }, .{ .path = "B.vy", .content = "y: uint256" } }, input, null);
+    defer t.allocator.free(encoded);
+    const result = try std.json.parseFromSlice(Value, t.allocator, encoded, .{});
+    defer result.deinit();
+    const files = result.value.object.get("settings").?.object.get("outputSelection").?.object;
+    for (files.get("A.vy").?.object.values()) |group| {
+        try t.expectEqual(1, group.array.items.len);
+        try t.expectEqualStrings("abi", group.array.items[0].string);
+    }
+    try t.expectEqualStrings("evm.bytecode.sourceMap", files.get("B.vy").?.array.items[0].string);
 }

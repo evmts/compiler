@@ -70,6 +70,13 @@ function call(session, req) {
 		if (err.code === 'FileNotFound' && req.op === 'files') {
 			const missing = req.files.find((file) => !require('node:fs').existsSync(file))
 			if (missing) message = `Failed to read source file ${missing}: No such file or directory (os error 2)`
+			else {
+				// File language is inferred in Zig. A Vyper session can
+				// still need solc for a Solidity file or a serialized AST.
+				const { version } = call(session, { op: 'defaults' })
+				if (!Compiler.isSolcVersionInstalled(version))
+					message = `Solc ${version} is not installed. Call installSolcVersion first.`
+			}
 		}
 		if (err.code === 'ContractNotFound') {
 			message =
@@ -119,6 +126,11 @@ function checkOptions(opts) {
 
 // Standard JSON objects merge by field. A selection is a complete replacement.
 function mergeSettings(base, patch) {
+	// An empty debug tag list leaves the inherited selection in effect.
+	if (Array.isArray(patch?.debug?.debugInfo) && !patch.debug.debugInfo.length) {
+		patch = { ...patch, debug: { ...patch.debug } }
+		delete patch.debug.debugInfo
+	}
 	if (!base || !patch) return patch ?? base
 	return Object.fromEntries(
 		Object.entries({ ...base, ...patch }).map(([key, v]) => {
@@ -166,6 +178,10 @@ const forks = [
 ]
 
 function normalizeSettings(extra) {
+	if (Array.isArray(extra.debug?.debugInfo) && !extra.debug.debugInfo.length) {
+		extra.debug = { ...extra.debug }
+		delete extra.debug.debugInfo
+	}
 	if (extra.metadata?.bytecodeHash != null)
 		extra.metadata = {
 			...extra.metadata,
@@ -190,7 +206,7 @@ function normalizeSettings(extra) {
 	}
 }
 
-function settings(opts, language, requireAst = false, withMetadata = false) {
+function settings(opts, language, { requireAst = false, withMetadata = false, virtual = false } = {}) {
 	if (language === 'vyper') {
 		if (!opts.vyperSettings && !opts.includePaths && !opts.libraryPaths) return {}
 		const { path, searchPaths, ...options } = opts.vyperSettings ?? {}
@@ -213,6 +229,9 @@ function settings(opts, language, requireAst = false, withMetadata = false) {
 					}),
 				),
 			]
+			// Setting search_paths disables Vyper's implicit virtual root.
+			// Keep package-relative keys supplied to compileSources visible.
+			if (virtual) options.search_paths.unshift('.')
 		}
 		options.outputSelection ??= {
 			'*': ['abi', 'evm.bytecode.object', 'evm.deployedBytecode.object', 'evm.methodIdentifiers', 'ast'],
@@ -270,8 +289,10 @@ function open(opts, project, overrideVersion = false) {
 	checkOptions(opts)
 	const version = opts.solcVersion?.trim().replace(/^v/, '')
 	const preflight = version ?? '0.8.30'
+	// Validate explicit versions even when a project pin takes precedence.
+	const available = version == null ? undefined : Compiler.isSolcVersionInstalled(version)
 	const check = (release) => {
-		if (opts.language !== 'vyper' && !Compiler.isSolcVersionInstalled(release)) {
+		if (opts.language !== 'vyper' && !(release === version ? available : Compiler.isSolcVersionInstalled(release))) {
 			throw new Error(`Solc ${release} is not installed. Call installSolcVersion first.`)
 		}
 	}
@@ -355,6 +376,7 @@ class Compiler {
 			solcSettings: mergeSettings(base.solcSettings, opts.solcSettings),
 			vyperSettings: mergeSettings(base.vyperSettings, opts.vyperSettings),
 		}
+		const inheritLibraries = this.#project.layout !== 'synthetic' && options.libraryPaths == null
 		const projectBuild = req.op === 'project' || req.op === 'contract'
 		if (projectBuild && options.language && options.language !== 'solidity')
 			throw new Error('Project builds support Solidity only. Use compileFiles for other languages.')
@@ -377,7 +399,13 @@ class Compiler {
 				viaIr: viaIR ?? profile.via_ir,
 				remappings: profile.remappings?.length ? profile.remappings : undefined,
 			})
-			options.solcSettings = mergeSettings(mergeSettings(base.solcSettings, defaults), opts.solcSettings)
+			// Foundry supplies the complete optimizer profile, even if
+			// the constructor supplied additional optimizer details.
+			const configured =
+				this.#project.layout === 'foundry'
+					? { ...base.solcSettings, ...defaults }
+					: mergeSettings(base.solcSettings, defaults)
+			options.solcSettings = mergeSettings(configured, opts.solcSettings)
 		}
 		if (opts.remappings !== undefined && opts.solcSettings?.remappings === undefined)
 			options.solcSettings = { ...options.solcSettings, remappings: opts.remappings }
@@ -397,12 +425,10 @@ class Compiler {
 			// files in the request were explicitly assigned to Vyper.
 			// Foundry exposes metadata on direct compilations. Project
 			// builds return compact artifacts by default.
-			settings: settings(
-				options,
-				req.op === 'files' ? 'solidity' : language,
-				false,
-				!projectBuild && this.#project.layout === 'foundry',
-			),
+			settings: settings(options, req.op === 'files' ? 'solidity' : language, {
+				withMetadata: !projectBuild && this.#project.layout === 'foundry',
+				virtual: req.op === 'compile' && inheritLibraries && options.libraryPaths?.length > 0,
+			}),
 			vyper_settings: req.op === 'files' ? settings(options, 'vyper') : undefined,
 			no_artifacts: options.noArtifacts,
 			build_info: options.buildInfoEnabled,
@@ -523,7 +549,7 @@ class Ast {
 					? settings(
 							{ ...options, solcSettings: { ...options.solcSettings, outputSelection: { '*': { '': ['ast'] } } } },
 							'solidity',
-							true,
+							{ requireAst: true },
 						)
 					: undefined,
 			name: options.instrumentedContract,
@@ -568,7 +594,7 @@ class Ast {
 			const response = call(this.#session, {
 				op: 'compile',
 				language: 'solidity_ast',
-				settings: settings(this.#options, 'solidity', true),
+				settings: settings(this.#options, 'solidity', { requireAst: true }),
 				sources: [{ path, content: JSON.stringify(this.#unit) }],
 			})
 			// Retain the unmodified source unit before JS artifact normalization.
@@ -644,7 +670,7 @@ function snapshot(name, value, sourcePath, sourceId, project) {
 		immutableReferences: Object.keys(deployed?.immutableReferences ?? {}).length
 			? deployed.immutableReferences
 			: undefined,
-		methodIdentifiers: evm.methodIdentifiers,
+		methodIdentifiers: project || Object.keys(evm.methodIdentifiers ?? {}).length ? evm.methodIdentifiers : undefined,
 		functionDebugData: creation?.functionDebugData,
 		gasEstimates: evm.gasEstimates,
 		assembly: evm.assembly,

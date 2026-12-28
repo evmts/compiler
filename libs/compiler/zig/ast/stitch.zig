@@ -99,11 +99,29 @@ fn compareSignature(a: Value, b: Value, abi: bool) !bool {
     return true;
 }
 
-fn matches(a: Value, b: Value) !bool {
+fn overloadedEvent(nodes: []const Value, name: String) bool {
+    var seen = false;
+    for (nodes) |node| {
+        if (!tree.is(node, "EventDefinition") or !eq(tree.text(node, "name"), name)) continue;
+        if (seen) return true;
+        seen = true;
+    }
+    return false;
+}
+
+fn matches(a: Value, b: Value, target: []const Value, incoming: []const Value) !bool {
     if (!tree.is(a, tree.text(b, "nodeType"))) return false;
     if (tree.is(a, "FunctionDefinition")) return sameSignature(a, b);
+    if (tree.is(a, "EventDefinition")) {
+        const name = tree.text(a, "name");
+        if (name.len == 0 or !eq(name, tree.text(b, "name"))) return false;
+        // Keep name-only replacement for a single event. With overloads,
+        // only the parameter types disambiguate. Names and indexed do not.
+        if (overloadedEvent(target, name) or overloadedEvent(incoming, name)) return sameSignature(a, b);
+        return true;
+    }
     for ([_]String{
-        "VariableDeclaration", "EventDefinition", "ErrorDefinition",                "ModifierDefinition",
+        "VariableDeclaration", "ErrorDefinition", "ModifierDefinition",
         "StructDefinition",    "EnumDefinition",  "UserDefinedValueTypeDefinition",
     }) |kind| {
         if (tree.is(a, kind)) {
@@ -129,7 +147,7 @@ pub fn apply(a: Allocator, ids: *tree.Ids, target: Value, fragment: Value, strat
     var saved: std.ArrayList(i64) = .empty;
     for (members.items) |*slot| {
         for (incoming, used) |part, *taken| {
-            if (taken.* or !try matches(slot.*, part)) continue;
+            if (taken.* or !try matches(slot.*, part, members.items, incoming)) continue;
             saved.clearRetainingCapacity();
             try tree.Ids.collect(a, slot.*, &saved);
             slot.* = try ids.clone(a, part, saved.items);

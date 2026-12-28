@@ -7,7 +7,7 @@
   "snapshot": {
     "source": "08aee54d8ee58864059a4c243ced65d9656bc380595fa67b22f166c2cc12eb74",
     "proof": "842907562fe47c0691405fabe8ff627e211c3c6cdf8588168dfce923dbdd54cb",
-    "zig": "7251ea01f472fbce33a161c4b7f2e249ecfdefc7952be04fa58f5faa9a34fe9e"
+    "zig": "259ba4e12c9ca6d753560a787a6144c6c453e7939a2da698072a4449684b8b8c"
   },
   "hooks": {
     "source": "646cf372ee5bbb8defdb999257da8ca0a850e6300cf1261109b68d6276d638e7",
@@ -31,7 +31,7 @@
     "proof": "c87eddfa21d5ac8a014a8c094202b2414c1f720e58a97c30beb75c4c1aca1a3b"
   },
   "publication": {
-    "source": "87ec7b9917889d33430ca6acae66fe15ca70e723c9eba776646de514c87aa465",
+    "source": "263baff2361695198a34709bfd9f710f139f648c58107ae8d64833174ca7bc8a",
     "proof": "e061fe990c1b44480a30ecfa71bbcb5c63f583bd2b80e0d271e7b33138dbc938"
   }
 }

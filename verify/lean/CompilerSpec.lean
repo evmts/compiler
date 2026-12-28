@@ -317,3 +317,48 @@ theorem retry_after_failure (prior later : List (Option Bool))
   simp [publishes_once, pending]
 
 end DiskPublication
+
+namespace BuildRecord
+
+/- A model of replay for a successful compile. The graph contains the
+   logical names reported by solc, including its transitive imports.
+   The filesystem must remain stable for the duration of capture. -/
+variable {Key Body Result : Type} [DecidableEq Key]
+
+def resolve (supplied disk : Key → Option Body) (k : Key) : Option Body :=
+  match supplied k with
+  | some b => some b
+  | none => disk k
+
+def capture (supplied disk : Key → Option Body) (graph : List Key) (k : Key) : Option Body :=
+  if k ∈ graph then resolve supplied disk k else supplied k
+
+theorem preserves_supplied (supplied disk : Key → Option Body) (graph : List Key)
+    (k : Key) (b : Body) (known : supplied k = some b) :
+    capture supplied disk graph k = some b := by
+  simp [capture, resolve, known]
+
+theorem graph_order_irrelevant (supplied disk : Key → Option Body) (graph other : List Key)
+    (same : ∀ k, k ∈ graph ↔ k ∈ other) :
+    capture supplied disk graph = capture supplied disk other := by
+  funext k
+  simp only [capture, same k]
+
+/-- Once each reported unit has a body, an arbitrary replacement import
+    callback (including one that always fails) cannot affect the result.
+    The locality assumption is about the backend, not proved about solc. -/
+theorem independent_of_callback (supplied disk replacement : Key → Option Body)
+    (graph : List Key) (compile : (Key → Option Body) → Result)
+    (loaded : ∀ k ∈ graph, ∃ b, resolve supplied disk k = some b)
+    (locality : ∀ inputs, (∀ k ∈ graph, inputs k = resolve supplied disk k) →
+      compile inputs = compile (resolve supplied disk)) :
+    compile (resolve (capture supplied disk graph) replacement) = compile (resolve supplied disk) := by
+  apply locality
+  intro k member
+  obtain ⟨b, found⟩ := loaded k member
+  have saved : capture supplied disk graph k = some b := by
+    simp [capture, member, found]
+  rw [found]
+  simp [resolve, saved]
+
+end BuildRecord
