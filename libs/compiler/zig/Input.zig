@@ -46,7 +46,8 @@ pub const Settings = struct {
     evm_version: ?String = null,
     via_ir: ?bool = null,
     metadata_hash: ?enum { none, ipfs, bzzr1 } = null,
-    remappings: []const String = &.{},
+    /// null inherits the project mappings. An empty slice explicitly clears them.
+    remappings: ?[]const String = null,
     parse_only: bool = false,
     /// Complete standard JSON settings, including outputSelection. Use for
     /// backend-specific options. Mutually exclusive with typed overrides.
@@ -54,14 +55,14 @@ pub const Settings = struct {
 
     fn validate(self: Settings, allocator: Allocator, language: Language) !void {
         const solc_settings = self.optimizer != null or self.via_ir != null or
-            self.metadata_hash != null or self.remappings.len != 0 or self.parse_only;
+            self.metadata_hash != null or self.remappings != null or self.parse_only;
         if (language == .vyper and solc_settings) return error.InvalidSettings;
         if (self.json) |json| {
             if (solc_settings or self.evm_version != null) return error.ConflictingSettings;
             if (!try isObject(allocator, json)) return error.InvalidSettings;
         }
         if (self.evm_version) |v| try checkString(v);
-        for (self.remappings) |v| try checkString(v);
+        for (self.remappings orelse &.{}) |v| try checkString(v);
     }
 
     /// Use a scratch arena for this temporary standard JSON object.
@@ -87,9 +88,9 @@ pub const Settings = struct {
                 try j.objectField("metadata");
                 try j.write(.{ .bytecodeHash = @tagName(hash) });
             }
-            if (self.remappings.len != 0) {
+            if (self.remappings) |mappings| {
                 try j.objectField("remappings");
-                try j.write(self.remappings);
+                try j.write(mappings);
             }
             if (self.parse_only) {
                 try j.objectField("stopAfter");
@@ -163,13 +164,22 @@ pub fn encode(allocator: Allocator, language: Language, sources: []const Source,
     return buffer.toOwnedSlice();
 }
 
+pub fn isVyperInterface(path: String) bool {
+    return std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".vyi");
+}
+
 fn writeInput(j: *Json, language: Language, sources: []const Source, settings: Settings) !void {
     try j.beginObject();
     try j.objectField("language");
     try j.write(language.name());
     try j.objectField("sources");
     try j.beginObject();
+    var interfaces = false;
     for (sources) |source| {
+        if (language == .vyper and isVyperInterface(source.path)) {
+            interfaces = true;
+            continue;
+        }
         try j.objectField(source.path);
         try j.beginObject();
         if (language == .solidity_ast) {
@@ -182,6 +192,16 @@ fn writeInput(j: *Json, language: Language, sources: []const Source, settings: S
         try j.endObject();
     }
     try j.endObject();
+    if (interfaces) {
+        try j.objectField("interfaces");
+        try j.beginObject();
+        for (sources) |source| {
+            if (!isVyperInterface(source.path)) continue;
+            try j.objectField(source.path);
+            try j.write(.{ .content = source.content });
+        }
+        try j.endObject();
+    }
     try j.objectField("settings");
     try settings.write(j, language);
     try j.endObject();

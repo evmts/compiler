@@ -163,7 +163,7 @@ pub fn Compiler(comptime config: Config) type {
         fn compileOnce(self: *Self, language: Input.Language, sources: []const Input.Source, settings: Input.Settings, token: ?u32) !?Output {
             var size = if (settings.json) |json| json.len else @as(usize, 0);
             if (settings.evm_version) |version| size +|= version.len;
-            for (settings.remappings) |path| size +|= path.len;
+            for (settings.remappings orelse &.{}) |path| size +|= path.len;
             for (sources) |source| size +|= source.path.len +| source.content.len;
             if (size > config.max_input_bytes) return error.InputTooLarge;
             const a = self.allocator;

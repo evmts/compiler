@@ -207,9 +207,9 @@ fn loadFiles(a: Allocator, io: std.Io, req: Request, language: *tevm.Language, p
     return sources[0..count];
 }
 
-fn compileInputs(s: *Session, a: Allocator, language: tevm.Language, sources: []const tevm.Source, supplied: tevm.Settings, files: bool, token: ?u32) !?tevm.Output {
+fn compileInputs(s: *Session, a: Allocator, language: tevm.Language, sources: []const tevm.Source, supplied: tevm.Settings, project_paths: bool, token: ?u32) !?tevm.Output {
     const compiler = &s.compiler;
-    const settings = if (files and language == .solidity and s.project != null and s.project.?.layout != .synthetic)
+    const settings = if (project_paths and language == .solidity and s.project != null and s.project.?.layout != .synthetic)
         try s.project.?.fileSettings(a, supplied)
     else
         supplied;
@@ -260,7 +260,7 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
             }
             if (req.op == .files) sources = try loadFiles(a, compiler.io, req, &language, project);
             var out = switch (req.op) {
-                .compile, .files => (try compileInputs(s, a, language, sources, if (req.op == .files and language == .vyper) req.vyper_settings else req.settings, req.op == .files, if (req.op == .files or use_virtual or req.build_info) null else req.token)) orelse return "null",
+                .compile, .files => (try compileInputs(s, a, language, sources, if (req.op == .files and language == .vyper) req.vyper_settings else req.settings, req.op == .files or req.@"inline", if (req.op == .files or use_virtual or req.build_info) null else req.token)) orelse return "null",
                 .project => try (s.project orelse return error.MissingProject).compileProject(compiler, req.settings),
                 .contract => try (s.project orelse return error.MissingProject).compileContract(compiler, req.target, req.settings),
                 else => unreachable,

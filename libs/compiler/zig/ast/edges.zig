@@ -72,12 +72,22 @@ pub fn apply(a: Allocator, ids: *tree.Ids, target: Value, selector: String, pars
     const after_fn = nodes[nodes.len - 1];
     if (!tree.eq(tree.text(before_fn, "name"), "__before") or !tree.eq(tree.text(after_fn, "name"), "__after")) return error.InvalidHookFragment;
     var found: ?Value = null;
+    var fallback: ?Value = null;
+    var ambiguous = false;
     for ((try tree.list(target, "nodes")).items) |node| {
         if (!try matches(node, selector, if (canonical) nodes[0] else null)) continue;
+        // An exact Solidity signature takes precedence over a selector
+        // that matches only after external ABI normalization.
+        if (canonical and !try stitch.sameSignature(node, nodes[0])) {
+            if (fallback != null) ambiguous = true;
+            fallback = node;
+            continue;
+        }
         if (found != null) return error.AmbiguousFunction;
         found = node;
     }
-    const block = try body(found orelse return error.FunctionNotFound);
+    if (found == null and ambiguous) return error.AmbiguousFunction;
+    const block = try body(found orelse fallback orelse return error.FunctionNotFound);
     try rejectAssembly(block);
     const before = (try tree.list(try body(before_fn), "statements")).items;
     const after = (try tree.list(try body(after_fn), "statements")).items;

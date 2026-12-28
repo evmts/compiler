@@ -1244,3 +1244,221 @@ test('verboseDebug reaches solc as a recognized, unimplemented setting', () => {
 		assert.equal(output.errors[0].errorType, 'UnimplementedFeatureError')
 	}
 })
+
+test('absolute library addresses and output selection survive linked imports and inline compilation', {
+	skip: process.platform === 'win32',
+}, (t) => {
+	for (const foundry of [false, true]) {
+		const root = workspace(t)
+		const sources = foundry ? 'src' : 'contracts'
+		const deps = foundry ? 'lib' : 'node_modules'
+		const sub = foundry ? 'src' : ''
+		for (const dir of [sources, deps, 'packages/pkg/src']) mkdirSync(join(root, dir), { recursive: true })
+		require('node:fs').symlinkSync('../packages/pkg', join(root, deps, 'pkg'), 'dir')
+		const file = join(root, sources, 'A.sol')
+		const library = join(root, deps, 'pkg', sub, 'L.sol')
+		const source = 'import "pkg/L.sol"; contract A { function f() external pure returns(uint){ return L.f(); }}'
+		writeFileSync(file, source)
+		writeFileSync(library, 'library L { function f() external pure returns(uint){return 1;} }')
+		const address = '56'.repeat(20)
+		const c = foundry ? Compiler.fromFoundryRoot(root) : Compiler.fromHardhatRoot(root)
+		const opts = { solcSettings: { libraries: { [library]: { L: '0x' + address } } } }
+		for (const out of [
+			c.compileProject(opts),
+			c.compileContract('A', opts),
+			c.compileFiles([file], opts),
+			c.compileSource(source, opts),
+		]) {
+			assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+			assert.ok((out.artifacts[file] ?? out.artifact).contracts.A.creationBytecode.hex.includes(address))
+		}
+		const only = c.compileProject({ solcSettings: { outputSelection: { [library]: { L: ['abi'] } } } })
+		assert.ok(only.artifacts[library].contracts.L.abi)
+	}
+})
+
+test('an include alias never redirects a link belonging to a different project input', (t) => {
+	const root = workspace(t)
+	const file = join(root, 'src/A.sol')
+	const local = join(root, 'src/L.sol'),
+		vendor = join(root, 'vendor/src/L.sol')
+	for (const dir of ['src', 'vendor/src']) mkdirSync(join(root, dir), { recursive: true })
+	for (const p of [local, vendor]) writeFileSync(p, 'library L { function f() external pure returns(uint){return 1;} }')
+	writeFileSync(
+		file,
+		'import {L as Local} from "./L.sol"; import {L as Vendor} from "vendor/src/L.sol"; contract A { function f() external pure returns(uint){ return Local.f()+Vendor.f(); }}',
+	)
+	const c = Compiler.fromFoundryRoot(root, { includePaths: ['vendor'] })
+	const a = '23'.repeat(20),
+		b = '56'.repeat(20)
+	const bindings = [
+		[vendor, { L: '0x' + b }],
+		[local, { L: '0x' + a }],
+	]
+	const compile = (entries) => c.compileProject({ solcSettings: { libraries: Object.fromEntries(entries) } })
+	const partial = compile(bindings.slice(0, 1))
+	assert.equal(partial.hasCompilerErrors(), false, JSON.stringify(partial.errors))
+	assert.ok(!partial.artifacts[file].contracts.A.creationBytecode)
+	for (const pair of [bindings, [...bindings].reverse()]) {
+		const hex = compile(pair).artifacts[file].contracts.A.creationBytecode.hex
+		assert.ok(hex.includes(a) && hex.includes(b))
+	}
+})
+
+test('an explicitly empty remapping list clears project mappings for typed and raw settings', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'src'))
+	writeFileSync(join(root, 'foundry.toml'), '[profile.default]\nremappings=["src/Real.sol=src/Alternate.sol"]\n')
+	writeFileSync(join(root, 'src/A.sol'), 'import "src/Real.sol"; contract A is Real {}')
+	writeFileSync(join(root, 'src/Real.sol'), 'contract Real {}')
+	writeFileSync(join(root, 'src/Alternate.sol'), 'contract Alternate {}')
+	const c = Compiler.fromFoundryRoot(root)
+	assert.ok(c.compileProject().hasCompilerErrors())
+	for (const opts of [
+		{ remappings: [] },
+		{ solcSettings: { remappings: [] } },
+		{ solcSettings: { remappings: [], metadata: {} } },
+	])
+		for (const out of [c.compileContract('A', opts), c.compileProject(opts)])
+			assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+	assert.ok(c.compileProject().hasCompilerErrors())
+})
+
+test('external aliases yield to an exact payable or nonpayable overload', () => {
+	for (const [ext, internal] of [
+		['address', 'address payable'],
+		['address payable', 'address'],
+	]) {
+		const source = 'contract A { function f(' + ext + ') external {} function f(' + internal + ') internal {} }'
+		for (const type of [ext, internal]) {
+			const ast = new Ast().fromSource(source).injectShadowAtEdges('f(' + type + ')', { before: 'require(true);' })
+			assert.deepEqual(
+				ast.sourceUnit().nodes[0].nodes.map((n) => n.body.statements.length),
+				type === ext ? [1, 0] : [0, 1],
+			)
+		}
+	}
+	assert.throws(
+		() =>
+			new Ast()
+				.fromSource('contract A { function f(address) external {} }')
+				.injectShadowAtEdges('f(address payable)', { before: 'require(true);' }),
+		/not found/i,
+	)
+})
+
+test('a source link may target exactly the configured external directory', {
+	skip: process.platform === 'win32',
+}, (t) => {
+	const parent = workspace(t),
+		root = join(parent, 'app'),
+		shared = join(parent, 'shared')
+	mkdirSync(join(root, 'src'), { recursive: true })
+	mkdirSync(shared)
+	writeFileSync(join(shared, 'Shared.sol'), 'contract Shared {}')
+	require('node:fs').symlinkSync('../../shared', join(root, 'src/shared'), 'dir')
+	assert.deepEqual(Compiler.fromFoundryRoot(root).compileProject().artifacts, {})
+	for (const key of ['allowPaths', 'includePaths', 'libraryPaths']) {
+		const c = Compiler.fromFoundryRoot(root, { [key]: [shared] })
+		assert.ok(c.compileContract('Shared').artifact.contracts.Shared)
+	}
+})
+
+test('empty synthetic and Hardhat roots produce no artifacts and Hardhat includes tests and scripts', (t) => {
+	const root = workspace(t)
+	const fresh = join(root, 'fresh')
+	for (const c of [Compiler.fromRoot(fresh, { noArtifacts: true }), Compiler.fromHardhatRoot(root)]) {
+		assert.deepEqual(c.compileProject().artifacts, {})
+		assert.throws(() => c.compileContract('Absent'), /No contract found/)
+	}
+	assert.equal(require('node:fs').existsSync(fresh), false)
+	for (const [dir, name] of [
+		['test', 'T'],
+		['script', 'S'],
+	]) {
+		mkdirSync(join(root, dir))
+		writeFileSync(join(root, dir, name + '.sol'), 'contract ' + name + ' {}')
+	}
+	const c = Compiler.fromHardhatRoot(root)
+	assert.equal(Object.keys(c.compileProject().artifacts).length, 2)
+	for (const n of ['S', 'T']) assert.ok(c.compileContract(n).artifact.contracts[n])
+})
+
+test('Foundry inherits the Rust adapter defaults unless the profile or call overrides them', (t) => {
+	for (const pinned of [false, true]) {
+		const root = workspace(t)
+		mkdirSync(join(root, 'src'))
+		writeFileSync(join(root, 'src/A.sol'), 'contract A { function f(uint x) public pure returns(uint){return x*2;} }')
+		writeFileSync(
+			join(root, 'foundry.toml'),
+			'[profile.default]\nsolc_version="0.8.30"\n' + (pinned ? 'optimizer=false\nevm_version="london"\n' : ''),
+		)
+		const c = Compiler.fromFoundryRoot(root, {
+			buildInfoEnabled: true,
+			solcSettings: { optimizer: { enabled: false, runs: 42 }, evmVersion: 'berlin' },
+		})
+		assert.ok(c.compileContract('A').artifact.contracts.A)
+		const dir = c.getPaths().buildInfos
+		const { input } = JSON.parse(readFileSync(join(dir, readdirSync(dir)[0]), 'utf8'))
+		assert.deepEqual(input.settings.optimizer, { enabled: !pinned, runs: 200 })
+		assert.equal(input.settings.evmVersion, pinned ? 'london' : 'paris')
+	}
+})
+
+test('Vyper vyi inputs are importable interfaces without contract output', () => {
+	const compiler = new Compiler({ cacheEnabled: false })
+	const sources = {
+		'IFoo.vyi': '@external\n@view\ndef get() -> uint256: ...\n',
+		'Foo.vy':
+			'import IFoo\n@external\n@view\ndef f(addr: address) -> uint256:\n    return staticcall IFoo(addr).get()\n',
+	}
+	for (const options of [
+		{},
+		{ vyperSettings: { outputSelection: { 'IFoo.vyi': ['abi'], 'Foo.vy': ['abi', 'evm.bytecode.object'] } } },
+	]) {
+		const out = compiler.compileSources(sources, options)
+		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+		assert.ok(out.artifacts['Foo.vy'].contracts.Foo.creationBytecode)
+		assert.equal(out.artifacts['IFoo.vyi'], undefined)
+	}
+})
+
+test('a physical address key links through a symlinked dependency root', {
+	skip: process.platform === 'win32',
+}, (t) => {
+	for (const foundry of [false, true]) {
+		const root = workspace(t),
+			src = foundry ? 'src' : 'contracts',
+			libs = foundry ? 'lib' : 'node_modules'
+		const deps = join(root, 'packages'),
+			dir = join(deps, 'pkg', foundry ? 'src' : '')
+		mkdirSync(dir, { recursive: true })
+		mkdirSync(join(root, src))
+		require('node:fs').symlinkSync('packages', join(root, libs), 'dir')
+		const library = join(dir, 'L.sol')
+		writeFileSync(library, 'library L { function f() external pure returns(uint){return 1;} }')
+		const file = join(root, src, 'A.sol')
+		writeFileSync(file, 'import "pkg/L.sol"; contract A { function f() external pure returns(uint){return L.f();}}')
+		const address = '91'.repeat(20)
+		const c = foundry ? Compiler.fromFoundryRoot(root) : Compiler.fromHardhatRoot(root)
+		const opts = { solcSettings: { libraries: { [library]: { L: '0x' + address } } } }
+		for (const out of [c.compileProject(opts), c.compileContract('A', opts), c.compileFiles([file], opts)])
+			assert.ok(out.artifacts[file].contracts.A.creationBytecode.hex.includes(address))
+	}
+})
+
+test('an exact allowed import admits only the configured dependency', { skip: process.platform === 'win32' }, (t) => {
+	const parent = workspace(t),
+		root = join(parent, 'app'),
+		dep = join(parent, 'Dep.sol')
+	mkdirSync(join(root, 'src'), { recursive: true })
+	writeFileSync(dep, 'contract Dep {}')
+	writeFileSync(join(parent, 'Other.sol'), 'contract Other {}')
+	writeFileSync(
+		join(root, 'src/A.sol'),
+		'import "' + dep + '";import "' + join(parent, 'Other.sol') + '";contract A {}',
+	)
+	const c = Compiler.fromFoundryRoot(root, { allowPaths: [dep] })
+	assert.ok(c.compileContract('Dep').artifact.contracts.Dep)
+	assert.throws(() => c.compileContract('Other'), /No contract found/)
+})

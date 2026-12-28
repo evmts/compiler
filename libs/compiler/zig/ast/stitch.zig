@@ -30,9 +30,13 @@ fn sameType(a: Value, b: Value, abi: bool) bool {
     switch (a) {
         .object => |map| {
             // A parsed address may omit the default "nonpayable" flag.
-            // Only external ABI selectors erase an explicit payable qualifier.
-            if (!abi and tree.is(a, "ElementaryTypeName") and
-                eq(tree.text(a, "stateMutability"), "payable") != eq(tree.text(b, "stateMutability"), "payable")) return false;
+            // The ABI can omit payable on a declaration. An explicitly
+            // payable selector never applies to a nonpayable declaration.
+            if (tree.is(a, "ElementaryTypeName")) {
+                const payable = eq(tree.text(a, "stateMutability"), "payable");
+                const requested = eq(tree.text(b, "stateMutability"), "payable");
+                if (payable != requested and !(abi and payable)) return false;
+            }
             for (map.keys(), map.values()) |key, value| {
                 if (metadata(a, key)) continue;
                 const other = b.object.get(key) orelse return false;

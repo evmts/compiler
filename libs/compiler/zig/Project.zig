@@ -108,8 +108,9 @@ pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project
                 }
             }
             settings = .{
-                .optimizer = .{ .enabled = profile.optimizer orelse (profile.optimizer_runs != null), .runs = profile.optimizer_runs orelse 200 },
-                .evm_version = profile.evm_version orelse profile.evm.version,
+                // The historical adapter is pinned to foundry-config 0.2.0.
+                .optimizer = .{ .enabled = profile.optimizer orelse true, .runs = profile.optimizer_runs orelse 200 },
+                .evm_version = profile.evm_version orelse profile.evm.version orelse "paris",
                 .via_ir = profile.via_ir,
                 .remappings = profile.remappings,
             };
@@ -336,10 +337,10 @@ pub fn sourceFiles(self: Project, a: Allocator, io: Io, language: Input.Language
     var seen: std.StringHashMapUnmanaged(void) = .empty;
     defer seen.deinit(a);
     const roots = [_]String{ self.paths.sources, self.paths.tests, self.paths.scripts };
-    for (roots[0..if (self.layout == .foundry) @as(usize, 3) else @as(usize, 1)]) |root| {
+    for (roots[0..if (self.layout == .synthetic) @as(usize, 1) else @as(usize, 3)]) |root| {
         if (self.ignoredPath(root)) continue;
         const dir = Dir.openDirAbsolute(io, root, .{ .iterate = true }) catch |err| switch (err) {
-            error.FileNotFound => if (self.layout == .foundry) continue else return err,
+            error.FileNotFound => continue,
             else => return err,
         };
         defer dir.close(io);
@@ -349,6 +350,7 @@ pub fn sourceFiles(self: Project, a: Allocator, io: Io, language: Input.Language
         var links = std.heap.ArenaAllocator.init(a);
         defer links.deinit();
         const scratch = links.allocator();
+        var extra_roots: ?[]const String = null;
         var followed: std.StringHashMapUnmanaged(void) = .empty;
         try followed.put(scratch, physical, {});
         var walker = try dir.walkSelectively(a);
@@ -366,8 +368,12 @@ pub fn sourceFiles(self: Project, a: Allocator, io: Io, language: Input.Language
                 if (self.ignoredPath(real)) continue;
                 if (item.kind == .sym_link) {
                     if (!within(physical, real) and !within(self.paths.root, real)) {
-                        for (self.paths.allowed_paths) |allowed| {
-                            if (within(allowed, real)) break;
+                        if (extra_roots == null) {
+                            const search = try self.resolverOptions(scratch, .{});
+                            extra_roots = try std.mem.concat(scratch, String, &.{ search.include_paths, search.allow_paths });
+                        }
+                        for (extra_roots.?) |allowed| {
+                            if (std.mem.eql(u8, allowed, real) or within(allowed, real)) break;
                         } else continue;
                     }
                     item.kind = (try item.dir.statFile(io, item.basename, .{})).kind;
@@ -406,7 +412,7 @@ pub fn effectiveSettings(self: Project, overrides: Input.Settings) Input.Setting
     if (merged.optimizer == null) merged.optimizer = self.settings.optimizer;
     if (merged.evm_version == null) merged.evm_version = self.settings.evm_version;
     if (merged.via_ir == null) merged.via_ir = self.settings.via_ir;
-    if (merged.remappings.len == 0) merged.remappings = self.settings.remappings;
+    if (merged.remappings == null) merged.remappings = self.settings.remappings;
     return merged;
 }
 
@@ -569,7 +575,7 @@ fn dependency(self: Project, a: Allocator, search: []const String, allowed: []co
             else => return err,
         };
         for (allowed) |dir| {
-            if (within(dir, physical)) break;
+            if (std.mem.eql(u8, dir, physical) or within(dir, physical)) break;
         } else continue;
         if (match) |other| {
             if (!std.mem.eql(u8, other, physical)) return null;
@@ -590,7 +596,7 @@ fn importedContract(self: Project, a: Allocator, parser: anytype, units: Output,
     var seen: std.StringHashMapUnmanaged(void) = .empty;
     for (files) |file| try seen.put(a, file, {});
     for (files) |file| {
-        if (units.ast(file)) |unit| try collectImports(a, unit, file, parse.remappings, &pending, &seen);
+        if (units.ast(file)) |unit| try collectImports(a, unit, file, parse.remappings orelse &.{}, &pending, &seen);
     }
     if (pending.items.len == 0) return null;
     if (parser.options.base_path == null) parser.options = try self.resolverOptions(a, parser.options);
@@ -637,7 +643,7 @@ fn importedContract(self: Project, a: Allocator, parser: anytype, units: Output,
         }
         for (batch.items) |source| {
             const unit = parsed.ast(source.path) orelse continue;
-            try collectImports(a, unit, source.path, parse.remappings, &pending, &seen);
+            try collectImports(a, unit, source.path, parse.remappings orelse &.{}, &pending, &seen);
             _ = tree.contract(unit, name) catch |err| switch (err) {
                 error.ContractNotFound => continue,
                 else => return err,
@@ -672,7 +678,7 @@ fn selectFiles(self: Project, a: Allocator, compiler: anytype, root: Dir, files:
         a,
         json,
         .{ .ignore_unknown_fields = true },
-    )).remappings else settings.remappings;
+    )).remappings else settings.remappings orelse &.{};
     const parse: Input.Settings = .{ .parse_only = true, .remappings = mappings };
     var units = try parser.compileFiles(root, files, parse);
     defer units.deinit();
@@ -757,6 +763,16 @@ pub fn sourceName(self: Project, scratch: Allocator, file: String) !String {
         std.mem.trimStart(u8, file[dir.len..], path.sep_str)
     else
         file;
+    return portableName(scratch, name);
+}
+
+fn addAlias(a: Allocator, mapped: *std.json.Value, files: std.json.Value, alias: String, entry: std.json.Value) !void {
+    if (files.object.contains(alias)) return;
+    const slot = try mapped.object.getOrPut(a, alias);
+    if (!slot.found_existing) slot.value_ptr.* = entry;
+}
+
+fn portableName(scratch: Allocator, name: String) !String {
     if (path.sep == '/') return name;
     const normalized = try scratch.dupe(u8, name);
     std.mem.replaceScalar(u8, normalized, path.sep, '/');
@@ -774,6 +790,8 @@ fn settingsFor(self: Project, scratch: Allocator, settings: Input.Settings, sele
     if (settings.json == null) return settings;
     var obj = try settings.standardObject(scratch);
     var changed = false;
+    var search: ?[]const String = null;
+    var resolved: []const String = undefined;
     for ([_]String{ "libraries", "outputSelection", "modelChecker" }) |key| {
         const value = obj.object.getPtr(key) orelse continue;
         if (value.* != .object) continue;
@@ -818,16 +836,41 @@ fn settingsFor(self: Project, scratch: Allocator, settings: Input.Settings, sele
                         }
                     }
                 }
-                // Bare package imports and root-relative imports can legally
-                // address the same file. Give both spellings the same setting.
-                for ([_][]const String{ self.paths.include_paths, self.paths.libraries }) |roots| for (roots) |dir| {
-                    if (!within(dir, physical)) continue;
-                    const bare = std.mem.trimStart(u8, physical[dir.len..], path.sep_str);
-                    if (bare.len == 0 or std.mem.eql(u8, bare, canonical)) continue;
-                    const result = try mapped.object.getOrPut(scratch, bare);
-                    if (!result.found_existing) result.value_ptr.* = entry;
+                // Imports keep their logical spelling through a linked package.
+                // A bare name must never shadow a different project input.
+                if (!std.mem.eql(u8, direct, canonical) and !path.isAbsolute(direct)) {
+                    try addAlias(scratch, &mapped, files.*, direct, entry);
                     changed = true;
-                };
+                }
+                if (search == null) {
+                    search = try std.mem.concat(scratch, String, &.{ self.paths.include_paths, self.paths.libraries });
+                    resolved = try self.canonicalPaths(scratch, search.?);
+                }
+                for (search.?, resolved) |logical_dir, real_dir| {
+                    for ([_]String{ absolute, physical }, [_]String{ logical_dir, real_dir }, 0..) |file, dir, index| {
+                        if (index == 1 and std.mem.eql(u8, absolute, physical) and std.mem.eql(u8, logical_dir, real_dir)) continue;
+                        if (!within(dir, file)) continue;
+                        const suffix = std.mem.trimStart(u8, file[dir.len..], path.sep_str);
+                        if (index == 1 and !std.mem.eql(u8, logical_dir, real_dir)) {
+                            const linked = try self.sourceName(scratch, try path.join(scratch, &.{ logical_dir, suffix }));
+                            if (!std.mem.eql(u8, linked, canonical)) {
+                                try addAlias(scratch, &mapped, files.*, linked, entry);
+                                changed = true;
+                            }
+                        }
+                        const bare = try portableName(scratch, suffix);
+                        if (bare.len == 0 or std.mem.eql(u8, bare, canonical)) continue;
+                        const local = try resolve(scratch, self.paths.root, bare);
+                        if (Dir.cwd().realPathFileAlloc(self.io, local, scratch)) |real| {
+                            if (!std.mem.eql(u8, real, physical)) continue;
+                        } else |err| switch (err) {
+                            error.FileNotFound, error.NotDir => {},
+                            else => return err,
+                        }
+                        try addAlias(scratch, &mapped, files.*, bare, entry);
+                        changed = true;
+                    }
+                }
                 break :blk canonical;
             } else name;
             if (mapped.object.contains(logical)) return error.DuplicateSourcePath;
@@ -855,7 +898,10 @@ fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings,
     try self.checkVersion(a, compiler.io, compiler.options);
     // Empty project inventories are valid. No compiler ran, so there is
     // no input to publish. Explicit source requests still reject empty lists.
-    if (files.len == 0 and target == null) return Output.parse(a, "{\"sources\":{},\"contracts\":{},\"errors\":[]}");
+    if (files.len == 0) {
+        if (target != null) return error.ContractNotFound;
+        return Output.parse(a, "{\"sources\":{},\"contracts\":{},\"errors\":[]}");
+    }
     // Use one logical source name for both "./B.sol" and "src/B.sol"
     // inside src/A.sol. Never change process cwd to resolve project files.
     const root = try Dir.openDirAbsolute(compiler.io, self.paths.root, .{});

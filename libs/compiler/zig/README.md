@@ -49,16 +49,20 @@ const b = out.contract("B.sol", "B") orelse return error.MissingContract;
   0.8.8 with explicit search paths, the bridge supplies missing imports
   from the configured directories as standard JSON sources. Supply the whole
   graph as a source map or explicitly opt in with `base_path` and optional
-  `include_paths`. Vyper uses its own import rules. A directory argument
+  `include_paths`. Vyper uses its own import rules. The bridge
+  places `.vyi` inputs in the interfaces map and excludes those keys from
+  the Vyper output selection. A directory argument
   does not sandbox filesystem access. Treat paths and executables as trusted.
 - `Settings.json` replaces all typed settings, including output selection,
   with a complete backend settings object. Missing fields use compiler
   defaults. The typed options support optimizer, EVM version, IR pipeline,
-  remappings, metadata hash and parse-only output.
+  remappings, metadata hash and parse-only output. Project builds inherit
+  remappings when the field is null. Use `.remappings = &.{}` to clear them.
 - Set `Options.solc_version` to the trusted compiler release to apply the
   Foundry 0.19.5 compatibility rules for supported EVM versions and optional
-  settings. Node selects this from the installed version. Node compiler calls default
-  to Prague capped by that release, matching the Rust API. AST helpers
+  settings. Node selects this from the installed version. Standalone Node compiler calls default
+  to Prague capped by that release. Foundry profiles default to Paris
+  with optimization enabled and 200 runs, matching foundry-config 0.2.0. AST helpers
   leave an omitted EVM target to solc. Yul drops Solidity
   remappings before encoding. Cache keys reflect the resulting input.
 - Zig errors report invalid requests, I/O failures or malformed responses.
@@ -194,8 +198,8 @@ The default `.safe` strategy appends declarations and leaves collisions
 for solc to diagnose. With `.strategy = .replace`, matching functions
 use canonical syntax signatures, so replacing `get(uint)` preserves
 `get(address)`. Replacement and internal selectors distinguish `address`
-from `address payable`. External selectors accept ABI-style `address`
-for both types. Other named declarations match on kind and name.
+from `address payable`. An exact Solidity signature takes precedence. An ABI-style
+`address` selector can also match external `address payable` parameters. Other named declarations match on kind and name.
 
 Edge instrumentation inserts hooks on entry, immediately before explicit
 returns and at fallthrough. Entry snippets are included when looking for
@@ -239,7 +243,7 @@ JavaScript configuration is never executed. Reopen after a settings change.
 Source files are reread in sorted order on each call. Project source unit
 names are root-relative inside the standard JSON graph and build records.
 JavaScript maps the resulting artifacts back to their absolute paths. Use `compileProject`
-for all Solidity sources, including Foundry test and script trees. A contract name must be unique. `compileContract` uses solc in parsing mode
+for all Solidity sources, including the test and script trees in both Foundry and Hardhat. A contract name must be unique. `compileContract` uses solc in parsing mode
 to discover the selected unit and its transitive imports before type checking.
 Imported contracts can be selected directly. The search follows import
 directives from project sources and skips unreferenced library files.

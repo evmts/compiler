@@ -89,10 +89,26 @@ fn adjustJson(obj: *Value, v: Version) void {
 
 pub fn encode(a: Allocator, language: Input.Language, sources: []const Input.Source, settings: Input.Settings, version: ?Version) ![]u8 {
     const normalize = if (version) |v| older(v, 8, 29) else false;
-    if (language == .vyper or (language != .yul and !normalize)) return Input.encode(a, language, sources, settings);
+    if (language == .vyper) {
+        if (settings.json != null) for (sources) |source| {
+            if (!Input.isVyperInterface(source.path)) continue;
+            var arena = std.heap.ArenaAllocator.init(a);
+            defer arena.deinit();
+            const scratch = arena.allocator();
+            var obj = try settings.standardObject(scratch);
+            const selection = field(&obj, "outputSelection");
+            for (sources) |unit| {
+                if (Input.isVyperInterface(unit.path)) drop(selection, unit.path);
+            }
+            const json = try std.json.Stringify.valueAlloc(scratch, obj, .{});
+            return Input.encode(a, language, sources, .{ .json = json });
+        };
+        return Input.encode(a, language, sources, settings);
+    }
+    if (language != .yul and !normalize) return Input.encode(a, language, sources, settings);
     var adjusted = settings;
     if (settings.json == null) {
-        if (language == .yul) adjusted.remappings = &.{};
+        if (language == .yul) adjusted.remappings = null;
         if (version) |v| {
             if (settings.evm_version) |evm| adjusted.evm_version = supportedFork(v, evm);
             if (older(v, 6, 0)) adjusted.metadata_hash = null;
@@ -138,4 +154,30 @@ test "language and version gates apply to raw and typed input before keying" {
             try t.expect(std.mem.find(u8, encoded, removed) == null);
         }
     }
+}
+
+test "Vyper interfaces never become contracts or explicit output targets" {
+    const t = std.testing;
+    const sources = [_]Input.Source{
+        .{ .path = "pkg/A.vyi", .content = "iface" },
+        .{ .path = "B.vy", .content = "code" },
+        .{ .path = "C.vyi", .content = "other" },
+    };
+    const settings = Input.Settings{ .json =
+        \\{"outputSelection":{"pkg/A.vyi":["abi"],"B.vy":["abi"],"C.vyi":["abi"]}}
+    };
+    const encoded = try encode(t.allocator, .vyper, &sources, settings, null);
+    defer t.allocator.free(encoded);
+    const result = try std.json.parseFromSlice(Value, t.allocator, encoded, .{});
+    defer result.deinit();
+    const object = result.value.object;
+    const contracts = object.get("sources").?.object;
+    const interfaces = object.get("interfaces").?.object;
+    const outputs = object.get("settings").?.object.get("outputSelection").?.object;
+    try t.expectEqual(1, contracts.count());
+    try t.expectEqual(1, outputs.count());
+    try t.expectEqual(2, interfaces.count());
+    try t.expect(contracts.contains("B.vy") and outputs.contains("B.vy"));
+    try t.expectEqualStrings("iface", interfaces.get("pkg/A.vyi").?.object.get("content").?.string);
+    try t.expectEqualStrings("other", interfaces.get("C.vyi").?.object.get("content").?.string);
 }

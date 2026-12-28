@@ -317,6 +317,12 @@ test "remapped external libraries are always read from disk after a dependency c
     var before = try p.compileContract(&c, "Derived", .{ .metadata_hash = .none });
     defer before.deinit();
     try expectSuccess(before);
+    // Clearing the remapping for one call must neither hit the previous
+    // request nor change the project defaults for the next call.
+    var cleared = try p.compileContract(&c, "Derived", .{ .remappings = &.{}, .metadata_hash = .none });
+    defer cleared.deinit();
+    try t.expect(cleared.hasCompilerErrors());
+    try t.expect(!cleared.cache_hit);
     try tmp.dir.writeFile(t.io, .{ .sub_path = "lib/base/Base.sol", .data = "contract Counter { uint public changed; }" });
     var after = try p.compileContract(&c, "Derived", .{ .metadata_hash = .none });
     defer after.deinit();
