@@ -287,9 +287,12 @@ project-specific base, library and allowed paths. This also applies to
 inline Solidity on the Foundry and Hardhat Node compilers. Search paths
 are deduplicated after canonicalization. If explicitly supplied disk files
 span projects, the Node binding keeps all their canonical names absolute.
+The same applies to project inventories with external sources and disk
+requests with absolute import prefixes. In those cases, reducing names to
+project-relative keys could change which rule matches a relative import.
 An absolute import of a supplied project unit resolves to that unit, including
-when a remapping produced the absolute name. Disk builds also match
-absolute contexts and import prefixes against project-relative units.
+when a remapping produced the absolute name. Disk builds with relative
+unit names translate project contexts into the same relative coordinates.
 Following Foundry 0.19.5, directory remappings gain trailing slashes,
 while `.sol` filenames match exactly. A context takes precedence over a
 global prefix, including when the context is the project root. Prefix
@@ -307,9 +310,13 @@ references. Native Vyper output lists pass through unchanged.
 Use `Solc.isInstalled(allocator, io, svm_root, "0.8.30")` to check a trusted
 SVM directory. `Solc.install` takes the same arguments. It downloads a missing
 stable release over HTTPS, verifies its SHA-256 against the release manifest,
-and publishes it without overwriting existing files. For Linux ARM64 versions
-before 0.8.31 it uses the same pinned community build archive as svm-rs 0.5.22.
-Newer ARM64 releases use the official Solidity manifest. Existing executables are
-trusted. `Solc.executable` takes the allocator, root and version and returns
+and publishes it without overwriting existing executables. For Linux ARM64
+before 0.8.31 and Apple Silicon 0.8.5 through 0.8.24, it uses the same
+pinned native build archives as svm-rs 0.5.22. Older macOS versions of
+solc may require Rosetta on Apple Silicon. Newer ARM64 releases use the
+official Solidity manifest. For historical Windows ZIP releases, only
+solc and the runtime libraries are installed. Reinstalling can repair
+a ZIP cached as an executable if it exactly matches the verified download.
+Existing executables are trusted. `Solc.executable` takes the allocator, root and version and returns
 a caller-owned path to pass to `Options.solc`. Retain the path until
 compiler destruction. Builds never perform implicit installs.

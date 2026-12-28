@@ -145,6 +145,19 @@ pub fn remapping(a: Allocator, rule: String) !String {
     return std.mem.concat(a, u8, &.{ prefix, if (add_left) "/=" else "=", target, if (add_right) "/" else "" });
 }
 
+// Project resolution may add exact aliases for supplied files. They
+// are already solc mappings, even for .SOL or extensionless inputs.
+// Require both an absolute/relative spelling pair and a matching unit.
+fn sourceAlias(rule: String, sources: []const Input.Source) bool {
+    const equal = std.mem.findScalar(u8, rule, '=') orelse return false;
+    const absolute = rule[0..equal];
+    const unit = rule[equal + 1 ..];
+    if (unit.len == 0 or !needsSlash(unit) or absolute.len <= unit.len or !std.fs.path.isAbsolute(absolute)) return false;
+    if (!std.mem.endsWith(u8, absolute, unit) or !std.fs.path.isSep(absolute[absolute.len - unit.len - 1])) return false;
+    for (sources) |source| if (std.mem.eql(u8, source.path, unit)) return true;
+    return false;
+}
+
 pub fn encode(a: Allocator, language: Input.Language, sources: []const Input.Source, settings: Input.Settings, version: ?Version) ![]u8 {
     const normalize = if (version) |v| older(v, 8, 29) else false;
     if (language == .vyper) {
@@ -190,7 +203,7 @@ pub fn encode(a: Allocator, language: Input.Language, sources: []const Input.Sou
         drop(&obj, "remappings");
     } else if (field(&obj, "remappings")) |rules| {
         if (rules.* == .array) for (rules.array.items) |*rule| {
-            if (rule.* == .string) rule.string = try remapping(scratch, rule.string);
+            if (rule.* == .string and !sourceAlias(rule.string, sources)) rule.string = try remapping(scratch, rule.string);
         };
     }
     if (version) |v| adjustJson(&obj, v);

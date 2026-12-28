@@ -391,6 +391,12 @@ class Compiler {
 			const { settings: profile, standard, libraries } = call(session, { op: 'defaults' })
 			options.libraryPaths ??= libraries
 			const { viaIR, ...rest } = standard ?? {}
+			// Merge using the public option names. Translate to solc keys
+			// only after resolving constructor, project and call precedence.
+			if (rest.metadata?.appendCBOR != null) {
+				const { appendCBOR, ...fields } = rest.metadata
+				rest.metadata = { ...fields, cborMetadata: appendCBOR }
+			}
 			const defaults = present({
 				...rest,
 				optimizer: rest.optimizer ?? profile.optimizer,
@@ -704,7 +710,7 @@ function snapshot(name, value, sourcePath, sourceId, project) {
 function checkContractOutput(value) {
 	const record = (v) => v != null && typeof v === 'object' && !Array.isArray(v)
 	const isString = (v) => typeof v === 'string'
-	const parameters = (params) =>
+	const parameters = (params, event = false) =>
 		Array.isArray(params) &&
 		Array.from(params).every(
 			(param) =>
@@ -713,7 +719,7 @@ function checkContractOutput(value) {
 				param.type.length > 0 &&
 				(param.name == null || isString(param.name)) &&
 				(param.internalType == null || isString(param.internalType)) &&
-				(param.indexed == null || typeof param.indexed === 'boolean') &&
+				(param.indexed == null || (event && typeof param.indexed === 'boolean')) &&
 				(param.components == null || parameters(param.components)),
 		)
 	if (!record(value)) throw new TypeError('Expected a contract object.')
@@ -725,8 +731,8 @@ function checkContractOutput(value) {
 					record(item) &&
 					abiKinds.includes(item.type) &&
 					(!['function', 'error', 'event'].includes(item.type) || typeof item.name === 'string') &&
-					(item.inputs == null || parameters(item.inputs)) &&
-					(item.outputs == null || parameters(item.outputs)) &&
+					(['fallback', 'receive'].includes(item.type) || parameters(item.inputs, item.type === 'event')) &&
+					(item.type !== 'function' || parameters(item.outputs)) &&
 					(item.type !== 'event' || typeof item.anonymous === 'boolean') &&
 					(item.stateMutability == null || ['pure', 'view', 'payable', 'nonpayable'].includes(item.stateMutability)),
 			))
@@ -736,6 +742,26 @@ function checkContractOutput(value) {
 		if (value[field] != null && !record(value[field])) throw new TypeError(`Expected ${field} to be an object.`)
 	}
 	const isMap = (v, check) => record(v) && Object.values(v).every(check)
+	// Foundry accepts the exact serialized metadata string (including
+	// whitespace) so callers can compare it with the compiler's output.
+	if (value.metadata != null && value.metadata !== '') {
+		if (!isString(value.metadata)) throw new TypeError('Expected serialized contract metadata.')
+		const meta = JSON.parse(value.metadata)
+		if (
+			!record(meta) ||
+			!record(meta.compiler) ||
+			!isString(meta.compiler.version) ||
+			!isString(meta.language) ||
+			!record(meta.output) ||
+			!Array.isArray(meta.output.abi) ||
+			!meta.output.abi.every((item) => record(item) && isString(item.type)) ||
+			!record(meta.settings) ||
+			!record(meta.settings.optimizer) ||
+			!isMap(meta.sources, record) ||
+			!Number.isInteger(meta.version)
+		)
+			throw new TypeError('Invalid contract metadata.')
+	}
 	const isOffset = (v) => Number.isInteger(v) && v >= 0 && v <= 0xffffffff
 	const debugEntry = (entry) =>
 		record(entry) &&
@@ -773,10 +799,7 @@ function checkContractOutput(value) {
 		isString(t.label) &&
 		isString(t.numberOfBytes) &&
 		(t.members == null || storageList(t.members))
-	if (
-		(layout?.storage !== undefined && !storageList(layout.storage)) ||
-		(layout?.types != null && !isMap(layout.types, storageType))
-	)
+	if ((layout != null && !storageList(layout.storage)) || (layout?.types != null && !isMap(layout.types, storageType)))
 		throw new TypeError('Invalid storage layout.')
 	if (value.ewasm != null && (!isString(value.ewasm.wasm) || (value.ewasm.wast != null && !isString(value.ewasm.wast))))
 		throw new TypeError('Invalid WebAssembly output.')
@@ -792,9 +815,32 @@ function checkContractOutput(value) {
 			throw new TypeError('Invalid link references.')
 		if ((code?.sourceMap != null && !isString(code.sourceMap)) || (code?.opcodes != null && !isString(code.opcodes)))
 			throw new TypeError('Invalid bytecode metadata.')
-		if (code != null && (!record(code) || (code.object != null && typeof code.object !== 'string')))
+		if (
+			code != null &&
+			(!record(code) || (!isString(code.object) && !(code === deployedBytecode && record(code.bytecode))))
+		)
 			throw new TypeError('Invalid bytecode object.')
 	}
+}
+
+function importedAbi(abi) {
+	const parameter = (p, event = false) => ({
+		...p,
+		name: p.name ?? '',
+		...(event ? { indexed: p.indexed ?? false } : {}),
+		...(p.components ? { components: p.components.map((c) => parameter(c)) } : {}),
+	})
+	return abi.map((item) => {
+		const entry = { ...item }
+		if (Array.isArray(item.inputs)) entry.inputs = item.inputs.map((p) => parameter(p, item.type === 'event'))
+		if (Array.isArray(item.outputs)) entry.outputs = item.outputs.map((p) => parameter(p))
+		if (['constructor', 'function', 'fallback', 'receive'].includes(item.type)) {
+			entry.stateMutability ??= item.payable ? 'payable' : item.constant ? 'view' : 'nonpayable'
+			delete entry.constant
+			delete entry.payable
+		}
+		return entry
+	})
 }
 
 class Contract {
@@ -815,7 +861,10 @@ class Contract {
 		try {
 			if (typeof value === 'string') value = JSON.parse(value)
 			checkContractOutput(value)
-			return new Contract(snapshot(name, value))
+			const normalized = { ...value }
+			if (value.abi != null) normalized.abi = importedAbi(value.abi)
+			if (value.metadata === '') delete normalized.metadata
+			return new Contract(snapshot(name, normalized))
 		} catch (cause) {
 			throw new Error(`Failed to parse contract JSON: ${cause.message}`, { cause })
 		}

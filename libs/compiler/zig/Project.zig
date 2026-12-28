@@ -178,7 +178,9 @@ pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project
             }
             for (opts.remappings) |mapping| {
                 const equal = std.mem.findScalar(u8, mapping, '=') orelse break :hardhat;
-                if (equal == 0 or mapping[equal - 1] == ':') break :hardhat;
+                const lhs = mapping[0..equal];
+                const name = if (std.mem.findScalar(u8, lhs, ':')) |colon| lhs[colon + 1 ..] else lhs;
+                if (std.mem.trim(u8, name, " \r\n\t").len == 0 or std.mem.trim(u8, mapping[equal + 1 ..], " \r\n\t").len == 0) break :hardhat;
             }
             if (info.solcVersion) |v| version = @import("Solc.zig").releaseVersion(v) catch break :hardhat;
             standard = info.input.settings;
@@ -888,11 +890,34 @@ pub fn fileSettings(self: Project, scratch: Allocator, settings: Input.Settings)
     return self.settingsFor(scratch, settings, .{});
 }
 
-// Contexts are matched against the importing unit. Prefixes are
-// matched after solc resolves ./ and ../ against that same unit.
-// Preserve the original rule for imports spelled as absolute paths.
+fn requestedRemappings(a: Allocator, settings: Input.Settings) ![]const String {
+    const json = settings.json orelse return settings.remappings orelse &.{};
+    return (try std.json.parseFromSliceLeaky(struct { remappings: []const String = &.{} }, a, json, .{ .ignore_unknown_fields = true })).remappings;
+}
+
+/// Use one coordinate system for the entire disk request. An absolute
+/// prefix can distinguish "/root/pkg/B.sol" from the bare "pkg/B.sol".
+/// Shortening the former would conflate rules and can even erase a prefix
+/// equal to the project root. External sources must keep their contexts.
+pub fn diskNames(self: Project, a: Allocator, files: []const String, settings: Input.Settings) ![]const String {
+    for (try requestedRemappings(a, settings)) |mapping| {
+        const equal = std.mem.findScalar(u8, mapping, '=') orelse continue;
+        const lhs = mapping[0..equal];
+        const prefix = if (std.mem.findScalar(u8, lhs, ':')) |i| lhs[i + 1 ..] else lhs;
+        if (path.isAbsolute(prefix)) return files;
+    }
+    const names = try a.alloc(String, files.len);
+    for (files, names) |file, *name| {
+        name.* = try self.sourceName(a, file);
+        if (path.isAbsolute(name.*)) return files;
+    }
+    return names;
+}
+
+// Contexts are matched against the importing unit. Only requests with
+// entirely project-relative names and prefixes take this path.
 fn relativeRemappings(self: Project, a: Allocator, settings: Input.Settings) !Input.Settings {
-    const requested = if (settings.json) |json| (try std.json.parseFromSliceLeaky(struct { remappings: []const String = &.{} }, a, json, .{ .ignore_unknown_fields = true })).remappings else settings.remappings orelse return settings;
+    const requested = try requestedRemappings(a, settings);
     if (requested.len == 0) return settings;
     const mappings = try a.alloc(String, requested.len);
     var changed = false;
@@ -910,7 +935,7 @@ fn relativeRemappings(self: Project, a: Allocator, settings: Input.Settings) !In
         const colon = std.mem.findScalar(u8, mapping[0..equal], ':') orelse continue;
         const context = mapping[0..colon];
         if (context.len == 0 or !std.mem.eql(u8, std.mem.trimEnd(u8, context, path.sep_str), self.paths.root)) continue;
-        const prefix = try self.sourceName(a, mapping[colon + 1 .. equal]);
+        const prefix = mapping[colon + 1 .. equal];
         if (prefix.len != 0) try scoped.append(a, .{ .length = context.len, .prefix = prefix });
     }
     var translated: std.ArrayList(String) = .empty;
@@ -924,14 +949,13 @@ fn relativeRemappings(self: Project, a: Allocator, settings: Input.Settings) !In
         const context = if (colon) |i| lhs[0..i] else "";
         const prefix = if (colon) |i| lhs[i + 1 ..] else lhs;
         const local_context = if (std.mem.eql(u8, context, self.paths.root)) "" else try self.sourceName(a, context);
-        const local_prefix = try self.sourceName(a, prefix);
         // Normalize the destination without changing rule priority. Inferring
         // an exact prefix from a matching destination would defeat an
         // unrelated longer rule with a different destination.
         if (local_context.len == 0) {
             var shadowed = false;
             for (scoped.items) |rule| {
-                if (rule.length > context.len and std.mem.startsWith(u8, local_prefix, rule.prefix)) {
+                if (rule.length > context.len and std.mem.startsWith(u8, prefix, rule.prefix)) {
                     shadowed = true;
                     break;
                 }
@@ -947,13 +971,9 @@ fn relativeRemappings(self: Project, a: Allocator, settings: Input.Settings) !In
         const rhs = if (target_changed) try std.mem.concat(a, u8, &.{ "=", local_target }) else mapping[equal..];
         try translated.append(a, if (target_changed) try std.mem.concat(a, u8, &.{ lhs, rhs }) else mapping);
         changed = changed or target_changed;
-        const context_changed = !std.mem.eql(u8, local_context, context);
-        if (!context_changed and std.mem.eql(u8, local_prefix, prefix)) continue;
+        if (std.mem.eql(u8, local_context, context)) continue;
         const qualifier = if (local_context.len == 0) "" else try std.mem.concat(a, u8, &.{ local_context, ":" });
-        if (context_changed and !std.mem.eql(u8, local_prefix, prefix)) {
-            try translated.append(a, try std.mem.concat(a, u8, &.{ qualifier, prefix, rhs }));
-        }
-        if (local_prefix.len != 0) try translated.append(a, try std.mem.concat(a, u8, &.{ qualifier, local_prefix, rhs }));
+        if (prefix.len != 0) try translated.append(a, try std.mem.concat(a, u8, &.{ qualifier, prefix, rhs }));
     }
     if (!changed and translated.items.len == mappings.len) return settings;
     if (settings.json == null) {
@@ -1263,9 +1283,9 @@ fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings,
     // inside src/A.sol. Never change process cwd to resolve project files.
     const root = try Dir.openDirAbsolute(compiler.io, self.paths.root, .{});
     defer root.close(compiler.io);
-    const names = try scratch.allocator().alloc(String, files.len);
-    for (names, files) |*name, file| name.* = try self.sourceName(scratch.allocator(), file);
-    const defaults = try self.relativeRemappings(scratch.allocator(), try self.buildSettings(scratch.allocator(), overrides));
+    const requested = try self.buildSettings(scratch.allocator(), overrides);
+    const names = try self.diskNames(scratch.allocator(), files, requested);
+    const defaults = if (path.isAbsolute(names[0])) requested else try self.relativeRemappings(scratch.allocator(), requested);
     const selection = if (target) |name| try self.selectFiles(scratch.allocator(), compiler, root, names, name, defaults) else Selection{ .files = names };
     const settings = try self.settingsFor(scratch.allocator(), defaults, selection);
     if (selection.dependency) |dep| {

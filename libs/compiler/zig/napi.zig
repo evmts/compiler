@@ -202,14 +202,9 @@ fn loadFiles(a: Allocator, io: std.Io, req: Request, language: *tevm.Language, p
     }
     const inputs = sources[0..count];
     if (project != null and project.?.layout != .synthetic and language.* == .solidity) {
-        // solc drops leading parent components when resolving a relative
-        // import. A request spanning project roots needs one absolute
-        // coordinate system, including for the importing file.
-        const names = try a.alloc(String, count);
-        for (inputs, names) |source, *name| {
-            name.* = try project.?.sourceName(a, source.path);
-            if (std.fs.path.isAbsolute(name.*)) return inputs;
-        }
+        const paths = try a.alloc(String, count);
+        for (inputs, paths) |source, *path| path.* = source.path;
+        const names = try project.?.diskNames(a, paths, req.settings);
         for (inputs, names) |*source, name| source.path = name;
     }
     return inputs;
