@@ -1,0 +1,6 @@
+{
+  "README.md": [
+    "bench/workload.test.mjs",
+    "scripts/check-release.test.mjs"
+  ]
+}

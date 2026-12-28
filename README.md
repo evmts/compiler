@@ -121,3 +121,15 @@ selected algorithms under their stated assumptions. Source pins trigger review
 when implementations change and do not prove model equivalence.
 
 Cache comparisons disable the Solidity metadata hash because virtual source paths differ. The entire resulting deployed bytecode must match.
+
+## Tested behavior
+
+The [benchmark harness](bench/workload.test.mjs) verifies the compiled output during warmups and timed samples. It excludes verification time from the reported duration and rejects a changed result even if the warmup succeeded.
+
+Run from the repository root.
+
+```sh
+node --test --test-concurrency=1 bench/workload.test.mjs scripts/check-release.test.mjs
+```
+
+If you change a linked test, update this guide in the same change. [How Smithers checks changes](https://github.com/smithersai/action/blob/201f5da6e2334d60b13ad220f33c391a5403cbab/docs/impact.md)
