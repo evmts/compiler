@@ -107,17 +107,15 @@ const Session = struct {
                 session.init_options.version = try tevm.Solc.releaseVersion(v);
                 if (project.solc_version != null) project.solc_version = session.init_options.version;
             } else session.init_options.version = project.solc_version orelse "0.8.30";
-            if (options.svm) |dir| {
-                session.compiler.options.solc = try tevm.Solc.executable(a, dir, session.init_options.version.?);
-                if (options.cache) {
-                    session.compiler.options.cache_dir = try std.fs.path.join(a, &.{ project.paths.root, ".tevm/cache/zig-v1" });
-                }
-            }
+            if (options.svm != null and options.cache) session.compiler.options.cache_dir = try std.fs.path.join(a, &.{ project.paths.root, ".tevm/cache/zig-v1" });
             if (options.paths.include.len + options.paths.allow.len + options.paths.libraries.len != 0) {
                 session.compiler.options = try project.resolverOptions(a, session.compiler.options);
             }
         }
-        if (session.init_options.version) |release| session.compiler.options.solc_version = try std.SemanticVersion.parse(release);
+        if (session.init_options.version) |release| {
+            session.compiler.options.solc_version = try std.SemanticVersion.parse(release);
+            if (options.svm) |dir| session.compiler.options.solc = try tevm.Solc.resolveExecutable(a, io, dir, release);
+        }
         var invoke: Value = undefined;
         try check(napi_create_function(env, "invoke", 6, call, session, &invoke));
         try check(napi_add_finalizer(env, invoke, session, finalize, null, null));

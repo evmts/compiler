@@ -161,7 +161,10 @@ pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project
             };
             settings.remappings = try foundryRemappings(a, io, dir, profile);
         },
-        .hardhat => if (try latestBuildInfo(a, io, build_infos)) |info| hardhat: {
+        .hardhat => if (latestBuildInfo(a, io, build_infos) catch |err| switch (err) {
+            error.OutOfMemory, error.Canceled => return err,
+            else => null,
+        }) |info| hardhat: {
             const opts = std.json.parseFromValueLeaky(StandardSettings, a, info.input.settings, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
                 error.OutOfMemory => return err,
                 else => break :hardhat,
@@ -517,7 +520,7 @@ fn buildSettings(self: Project, a: Allocator, overrides: Input.Settings) !Input.
         } else if (values.object.contains(key)) continue;
         try values.object.put(a, key, field.value_ptr.*);
     }
-    return .{ .json = try std.json.Stringify.valueAlloc(a, values, .{}) };
+    return .{ .json = try std.json.Stringify.valueAlloc(a, values, .{}), .remapping_format = typed.remapping_format };
 }
 
 /// Resolve explicit project version pins before executing compiler code.
@@ -783,7 +786,7 @@ fn selectFiles(self: Project, a: Allocator, compiler: anytype, root: Dir, files:
         json,
         .{ .ignore_unknown_fields = true },
     )).remappings else settings.remappings orelse &.{};
-    const parse: Input.Settings = .{ .parse_only = true, .remappings = mappings };
+    const parse: Input.Settings = .{ .parse_only = true, .remappings = mappings, .remapping_format = settings.remapping_format };
     var units = try parser.compileFiles(root, files, parse);
     defer units.deinit();
     // Some older compilers resolve imports even during discovery.
@@ -905,6 +908,16 @@ pub fn diskNames(self: Project, a: Allocator, files: []const String, settings: I
         const lhs = mapping[0..equal];
         const prefix = if (std.mem.findScalar(u8, lhs, ':')) |i| lhs[i + 1 ..] else lhs;
         if (path.isAbsolute(prefix)) return files;
+        // A root-qualified rule cannot be flattened if the resolver may
+        // subsequently load an absolute unit outside this project.
+        if (std.mem.findScalar(u8, lhs, ':')) |colon| {
+            const context = std.mem.trimEnd(u8, lhs[0..colon], path.sep_str);
+            if (std.mem.eql(u8, context, self.paths.root)) {
+                for ([_][]const String{ self.paths.allowed_paths, self.paths.include_paths, self.paths.libraries }) |dirs| {
+                    for (dirs) |dir| if (!std.mem.eql(u8, dir, self.paths.root) and !within(self.paths.root, dir)) return files;
+                }
+            }
+        }
     }
     const names = try a.alloc(String, files.len);
     for (files, names) |file, *name| {
@@ -922,7 +935,7 @@ fn relativeRemappings(self: Project, a: Allocator, settings: Input.Settings) !In
     const mappings = try a.alloc(String, requested.len);
     var changed = false;
     for (requested, mappings) |raw, *rule| {
-        rule.* = try @import("Compatibility.zig").remapping(a, raw);
+        rule.* = if (settings.remapping_format == .solc) raw else try @import("Compatibility.zig").remapping(a, raw);
         if (!std.mem.eql(u8, rule.*, raw)) changed = true;
     }
     // solc compares context length before prefix length. A project-root
@@ -976,24 +989,64 @@ fn relativeRemappings(self: Project, a: Allocator, settings: Input.Settings) !In
         if (prefix.len != 0) try translated.append(a, try std.mem.concat(a, u8, &.{ qualifier, prefix, rhs }));
     }
     if (!changed and translated.items.len == mappings.len) return settings;
+    return replaceRemappings(a, settings, translated.items);
+}
+
+fn replaceRemappings(a: Allocator, settings: Input.Settings, rules: []const String) !Input.Settings {
     if (settings.json == null) {
         var result = settings;
-        result.remappings = translated.items;
+        result.remapping_format = .solc;
+        result.remappings = rules;
         return result;
     }
     var obj = try settings.standardObject(a);
     var array = std.json.Array.init(a);
-    for (translated.items) |item| try array.append(.{ .string = item });
+    for (rules) |item| try array.append(.{ .string = item });
     try obj.object.put(a, "remappings", .{ .array = array });
-    return .{ .json = try std.json.Stringify.valueAlloc(a, obj, .{}) };
+    return .{ .json = try std.json.Stringify.valueAlloc(a, obj, .{}), .remapping_format = .solc };
+}
+
+// In an absolute graph, ./Base.sol resolves to /root/src/Base.sol.
+// Give the bare src/Base.sol spelling the same identity. Limit fallback
+// prefixes to directories represented by supplied files. Install them
+// before configured rules so an explicit equal-length mapping wins.
+fn absoluteRemappings(self: Project, a: Allocator, settings: Input.Settings, names: []const String) !Input.Settings {
+    const root = try portableName(a, self.paths.root);
+    const base = if (std.mem.endsWith(u8, root, "/")) root else try std.mem.concat(a, u8, &.{ root, "/" });
+    var translated: std.ArrayList(String) = .empty;
+    var local: std.StringHashMapUnmanaged(void) = .empty;
+    for (names) |name| {
+        const unit = try self.sourceName(a, name);
+        if (path.isAbsolute(unit) or unit.len == 0) continue;
+        const prefix = unit[0..if (std.mem.findScalar(u8, unit, '/')) |slash| slash + 1 else unit.len];
+        if ((try local.getOrPut(a, prefix)).found_existing) continue;
+        try translated.append(a, try std.mem.concat(a, u8, &.{ prefix, "=", base, prefix }));
+    }
+    const requested = try requestedRemappings(a, settings);
+    if (local.count() == 0) return settings;
+    for (requested) |raw| {
+        const rule = if (settings.remapping_format == .solc) raw else try @import("Compatibility.zig").remapping(a, raw);
+        const equal = std.mem.findScalar(u8, rule, '=') orelse return error.InvalidRemapping;
+        const lhs = rule[0..equal];
+        const target = rule[equal + 1 ..];
+        const top = target[0..if (std.mem.findScalar(u8, target, '/')) |slash| slash + 1 else target.len];
+        const suffix = if (local.contains(top)) try std.mem.concat(a, u8, &.{ "=", base, target }) else rule[equal..];
+        try translated.append(a, if (local.contains(top)) try std.mem.concat(a, u8, &.{ lhs, suffix }) else rule);
+        if (std.mem.findScalar(u8, lhs, ':')) |colon| {
+            const context = lhs[0..colon];
+            if (context.len != 0 and !path.isAbsolute(context)) {
+                try translated.append(a, try std.mem.concat(a, u8, &.{ base, lhs, suffix }));
+            }
+        }
+    }
+    return replaceRemappings(a, settings, translated.items);
 }
 
 pub fn diskSettings(self: Project, scratch: Allocator, settings: Input.Settings, sources: []const Input.Source) !Input.Settings {
     if (sources.len == 0 or !path.isAbsolute(sources[0].path)) return self.fileSettings(scratch, try self.relativeRemappings(scratch, settings));
-    if (settings.json == null) return settings;
     const names = try scratch.alloc(String, sources.len);
     for (sources, names) |src, *name| name.* = src.path;
-    return self.settingsFor(scratch, settings, .{ .files = names });
+    return self.settingsFor(scratch, try self.absoluteRemappings(scratch, settings, names), .{ .files = names });
 }
 
 fn settingsFor(self: Project, scratch: Allocator, settings: Input.Settings, selection: Selection) !Input.Settings {
@@ -1003,10 +1056,18 @@ fn settingsFor(self: Project, scratch: Allocator, settings: Input.Settings, sele
     var search: ?[]const String = null;
     var physical_files: ?[]const String = null;
     var resolved: []const String = undefined;
+    const absolute_graph = selection.files.len != 0 and path.isAbsolute(selection.files[0]);
     for ([_]String{ "libraries", "outputSelection", "modelChecker" }) |key| {
         const files = keyedFiles(&obj, key) orelse continue;
         var mapped: std.json.Value = .{ .object = .empty };
         for (files.object.keys(), files.object.values()) |name, entry| {
+            // Keep the original key for bare imports from include paths.
+            // Explicit absolute entries take precedence over this alias.
+            if (absolute_graph and name.len != 0 and !path.isAbsolute(name) and !std.mem.eql(u8, name, "*")) {
+                const qualified = try portableName(scratch, try resolve(scratch, self.paths.root, name));
+                try addAlias(scratch, &mapped, files.*, qualified, entry);
+                changed = true;
+            }
             const logical = if (path.isAbsolute(name)) blk: {
                 if (std.mem.findScalar(u8, name, 0) != null) return error.InvalidPath;
                 const physical = Dir.cwd().realPathFileAlloc(self.io, name, scratch) catch |err| switch (err) {
@@ -1022,6 +1083,7 @@ fn settingsFor(self: Project, scratch: Allocator, settings: Input.Settings, sele
                 for (selection.files) |unit| {
                     if (std.mem.eql(u8, unit, physical)) break :blk unit;
                 }
+                if (absolute_graph) break :blk name;
                 const absolute = try path.resolveAlloc(scratch, &.{name});
                 const direct = try self.sourceName(scratch, absolute);
                 for (selection.files) |unit| {
@@ -1087,7 +1149,7 @@ fn settingsFor(self: Project, scratch: Allocator, settings: Input.Settings, sele
         files.* = mapped;
     }
     if (!changed) return settings;
-    return .{ .json = try std.json.Stringify.valueAlloc(scratch, obj, .{}) };
+    return .{ .json = try std.json.Stringify.valueAlloc(scratch, obj, .{}), .remapping_format = settings.remapping_format };
 }
 
 fn keyedFiles(settings: *std.json.Value, key: String) ?*std.json.Value {
@@ -1146,7 +1208,7 @@ fn importedSettings(self: Project, a: Allocator, options: Options, units: []cons
         }
     }
     if (!changed) return null;
-    return .{ .json = try std.json.Stringify.valueAlloc(a, corrected, .{}) };
+    return .{ .json = try std.json.Stringify.valueAlloc(a, corrected, .{}), .remapping_format = sent.remapping_format };
 }
 
 const Alias = struct { absolute: String, unit: String };
@@ -1160,10 +1222,13 @@ fn aliasImports(a: Allocator, settings: Input.Settings, aliases: []const Alias) 
     if (!mappings.found_existing) mappings.value_ptr.* = .{ .array = std.json.Array.init(a) };
     if (mappings.value_ptr.* != .array) return error.InvalidRemapping;
     const list = &mappings.value_ptr.array;
+    if (settings.remapping_format == .foundry) for (list.items) |*rule| {
+        if (rule.* == .string) rule.string = try @import("Compatibility.zig").remapping(a, rule.string);
+    };
     for (aliases) |alias| {
         try list.append(.{ .string = try std.fmt.allocPrint(a, "{s}={s}", .{ alias.absolute, alias.unit }) });
     }
-    return .{ .json = try std.json.Stringify.valueAlloc(a, values, .{}) };
+    return .{ .json = try std.json.Stringify.valueAlloc(a, values, .{}), .remapping_format = .solc };
 }
 
 const Graph = struct { output: Output, inputs: []const Input.Source, settings: Input.Settings };
@@ -1285,7 +1350,7 @@ fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings,
     defer root.close(compiler.io);
     const requested = try self.buildSettings(scratch.allocator(), overrides);
     const names = try self.diskNames(scratch.allocator(), files, requested);
-    const defaults = if (path.isAbsolute(names[0])) requested else try self.relativeRemappings(scratch.allocator(), requested);
+    const defaults = if (path.isAbsolute(names[0])) try self.absoluteRemappings(scratch.allocator(), requested, names) else try self.relativeRemappings(scratch.allocator(), requested);
     const selection = if (target) |name| try self.selectFiles(scratch.allocator(), compiler, root, names, name, defaults) else Selection{ .files = names };
     const settings = try self.settingsFor(scratch.allocator(), defaults, selection);
     if (selection.dependency) |dep| {

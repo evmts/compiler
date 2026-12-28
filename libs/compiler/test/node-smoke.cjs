@@ -2311,3 +2311,199 @@ test('imported compiler metadata and ABI entries follow the standard JSON schema
 	assert.equal(imported.metadata, raw.metadata)
 	assert.deepEqual(imported.abi, raw.abi)
 })
+
+test('external inventories and absolute prefixes preserve bare imports and relative settings', {
+	skip: process.platform === 'win32',
+}, (t) => {
+	for (const external of [false, true]) {
+		const base = workspace(t),
+			root = join(base, 'app'),
+			src = join(root, 'src'),
+			file = join(src, 'A.sol'),
+			b = join(src, 'B.sol'),
+			dep = join(src, 'C.sol')
+		mkdirSync(src, { recursive: true })
+		if (external) {
+			mkdirSync(join(base, 'shared-tests'))
+			writeFileSync(join(base, 'shared-tests/T.sol'), 'contract T {}')
+			writeFileSync(join(root, 'foundry.toml'), '[profile.default]\nsrc="src"\ntest="../shared-tests"\n')
+		}
+		const c = Compiler.fromFoundryRoot(root)
+		const remappings = external ? [] : [root + '/generated/=' + root + '/vendor/']
+		writeFileSync(b, 'contract B {}')
+		writeFileSync(dep, 'import {B} from "./B.sol";contract C{function take(B) internal pure{}}')
+		writeFileSync(
+			file,
+			'import {B} from "./B.sol"; import {C} from "src/C.sol";contract A is C {function run(B b) external pure {take(b);}}',
+		)
+		for (const out of [
+			c.compileFiles([file], { remappings }),
+			c.compileFiles([file, b, dep], { remappings }),
+			c.compileProject({ remappings }),
+			c.compileContract('A', { remappings }),
+		]) {
+			assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+			assert.ok(out.artifacts[file].contracts.A)
+		}
+		writeFileSync(
+			file,
+			'library L{function f() external pure returns(uint){return 1;}} contract A{function g()external pure returns(uint){return L.f();}}',
+		)
+		const address = '12'.repeat(20)
+		const solcSettings = {
+			remappings,
+			libraries: { 'src/A.sol': { L: '0x' + address } },
+			outputSelection: { 'src/A.sol': { A: ['abi', 'evm.bytecode.object', 'evm.bytecode.linkReferences'] } },
+		}
+		for (const out of [
+			c.compileFiles([file], { solcSettings }),
+			c.compileProject({ solcSettings }),
+			c.compileContract('A', { solcSettings }),
+		]) {
+			const contract = out.artifacts[file].contracts.A
+			assert.equal(contract.abi[0].name, 'g')
+			assert.ok(contract.creationBytecode.hex.includes(address))
+		}
+		for (const name of ['chosen', 'fallback']) {
+			mkdirSync(join(root, name))
+			writeFileSync(
+				join(root, name, 'D.sol'),
+				'contract D {function ' + (name === 'chosen' ? 'right' : 'wrong') + '() external{}}',
+			)
+		}
+		writeFileSync(file, 'import "pkg/D.sol";contract A is D {}')
+		const opts = { remappings: ['src/:pkg/=chosen/', 'pkg/=fallback/', ...remappings] }
+		for (const out of [c.compileFiles([file], opts), c.compileProject(opts), c.compileContract('A', opts)]) {
+			assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+			assert.equal(out.artifacts[file].contracts.A.abi[0].name, 'right')
+		}
+	}
+})
+
+test('root contexts do not leak through the project import callback', { skip: process.platform === 'win32' }, (t) => {
+	const base = workspace(t),
+		root = join(base, 'app'),
+		ext = join(base, 'outside'),
+		file = join(root, 'contracts/A.sol'),
+		dep = join(ext, 'B.sol')
+	for (const dir of [join(root, 'contracts'), join(ext, 'right'), join(ext, 'wrong')])
+		mkdirSync(dir, { recursive: true })
+	writeFileSync(file, 'import "' + dep + '"; contract A is B{}')
+	writeFileSync(dep, 'import "pkg/C.sol"; contract B is C{}')
+	for (const method of ['right', 'wrong'])
+		writeFileSync(join(ext, method, 'C.sol'), 'contract C{function ' + method + '() external{}}')
+	const c = Compiler.fromHardhatRoot(root, { allowPaths: [ext] })
+	const opts = { remappings: [root + ':pkg/=' + ext + '/wrong/', 'pkg/=' + ext + '/right/'] }
+	for (const out of [
+		c.compileFiles([file], opts),
+		c.compileFiles([file, dep], opts),
+		c.compileProject(opts),
+		c.compileContract('A', opts),
+	]) {
+		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+		assert.equal(out.artifacts[file].contracts.A.abi[0].name, 'right')
+	}
+})
+
+test('user remappings stay distinct from generated exact aliases', () => {
+	const c = new Compiler({ cacheEnabled: false })
+	const sources = {
+		'A.sol': 'import "/repo/libv2/C.sol";contract A is C {}',
+		lib: 'contract Stub {}',
+		'/repo/libv2/C.sol': 'contract C {}',
+	}
+	for (const extra of [{}, { metadata: {} }]) {
+		const out = c.compileSources(sources, {
+			solcSettings: { remappings: ['/repo/lib=lib'], ...extra },
+			language: 'solidity',
+		})
+		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+	}
+	for (const rule of ['broken', 'ctx:=value', 'pkg/=', ' =vendor']) {
+		const opts = { remappings: [rule] }
+		assert.throws(() => new Compiler(opts), /Invalid remapping/)
+		assert.throws(() => c.compileSource('contract A{}', opts), /Invalid remapping/)
+	}
+})
+
+test('Hardhat file selections from an earlier build do not hide new direct inputs', (t) => {
+	const root = workspace(t)
+	const dir = join(root, 'artifacts/build-info')
+	mkdirSync(dir, { recursive: true })
+	mkdirSync(join(root, 'contracts'))
+	const old = 'contracts/Counter.sol'
+	const fresh = join(root, 'contracts/New.sol')
+	writeFileSync(join(root, old), 'contract Counter {}')
+	writeFileSync(fresh, 'contract New {}')
+	const optimizer = { enabled: true, runs: 123 }
+	const info = join(dir, 'old.json')
+	const record = (outputSelection) =>
+		writeFileSync(
+			info,
+			JSON.stringify({
+				solcVersion: '0.8.30',
+				input: { settings: { optimizer, outputSelection } },
+			}),
+		)
+	record({ [old]: { '*': ['abi'] } })
+	const c = Compiler.fromHardhatRoot(root)
+	const source = 'import "contracts/Counter.sol"; contract Inline is Counter {}'
+	assert.ok(c.compileSource(source).artifact.contracts.Inline.creationBytecode.hex)
+	assert.ok(c.compileSources({ 'Virtual.sol': 'contract V {}' }).artifact.contracts.V.creationBytecode.hex)
+	assert.ok(c.compileFiles([fresh]).artifact.contracts.New.creationBytecode.hex)
+	assert.equal(c.compileFiles([join(root, old)]).artifact.contracts.Counter.creationBytecode, null)
+	const outputSelection = { '*': { '*': ['metadata'] } }
+	const metadata = Compiler.fromHardhatRoot(root, { solcSettings: { outputSelection } }).compileSource(source).artifact
+		.contracts.Inline.metadata
+	assert.equal(JSON.parse(metadata).settings.optimizer.runs, 123)
+	const explicit = c.compileSource(source, { solcSettings: { outputSelection: { [old]: { '*': ['abi'] } } } })
+	assert.deepEqual(Object.keys(explicit.artifact.contracts), [])
+	record({ '*': { '*': ['abi'] } })
+	assert.equal(Compiler.fromHardhatRoot(root).compileSource(source).artifact.contracts.Inline.creationBytecode, null)
+})
+
+test('an oversized optional Hardhat record cannot block rebuilding', (t) => {
+	const root = workspace(t),
+		dir = join(root, 'artifacts/build-info'),
+		info = join(dir, 'partial.json')
+	mkdirSync(dir, { recursive: true })
+	mkdirSync(join(root, 'contracts'))
+	writeFileSync(join(root, 'contracts/A.sol'), 'contract A{}')
+	writeFileSync(info, '{')
+	require('node:fs').truncateSync(info, 128 * 1024 * 1024 + 1)
+	const c = Compiler.fromHardhatRoot(root, { solcVersion: '0.8.30' })
+	assert.ok(c.compileProject().artifact.contracts.A)
+})
+
+test('sparse deployed output keeps immutable offsets and malformed ABI entries are rejected', () => {
+	const { Contract } = require('..')
+	const immutableReferences = { 3: [{ start: 7, length: 32 }] }
+	const c = Contract.fromSolcContractOutput('A', { evm: { deployedBytecode: { immutableReferences } } })
+	assert.equal(c.deployedBytecode, null)
+	assert.deepEqual(c.immutableReferences, immutableReferences)
+	const fn = { type: 'function', name: 'f', inputs: [], outputs: [] }
+	for (const type of ['receive', 'fallback', 'constructor']) {
+		const item = type === 'constructor' ? { type, inputs: [] } : { type }
+		assert.throws(() => Contract.fromSolcContractOutput('A', { abi: [item, item] }), /Failed to parse/)
+	}
+	const components = [{ type: 'uint256' }]
+	for (const fields of [
+		{ inputs: [{ type: 'uint256', components }] },
+		{ inputs: [{ type: 'address payable' }] },
+		{ payable: 'false' },
+		{ payable: true, constant: true },
+	]) {
+		assert.throws(() => Contract.fromSolcContractOutput('A', { abi: [{ ...fn, ...fields }] }), /Failed to parse/)
+	}
+	const valid = { ...fn, inputs: [{ type: 'tuple[][2]', components }] }
+	assert.equal(Contract.fromSolcContractOutput('A', { abi: [valid] }).abi[0].inputs[0].components[0].type, 'uint256')
+	const metadata = JSON.stringify({
+		compiler: { version: '0.8.30' },
+		language: 'Solidity',
+		version: 1,
+		output: { abi: [] },
+		settings: { optimizer: {} },
+		sources: { 'A.sol': {} },
+	})
+	assert.throws(() => Contract.fromSolcContractOutput('A', { metadata }), /Failed to parse/)
+})

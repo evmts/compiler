@@ -25,16 +25,44 @@ pub fn executable(a: Allocator, svm: String, version: String) ![]u8 {
     return std.fs.path.join(a, &.{ svm, release, file });
 }
 
-pub fn isInstalled(a: Allocator, io: Io, svm: String, version: String) !bool {
-    const file = try executable(a, svm, version);
+/// Resolve an existing SVM compiler. Upstream svm-rs uses a suffixless
+/// path even on Windows. Keep the .exe path for fresh installs and
+/// support both layouts without copying or modifying existing binaries.
+pub fn resolveExecutable(a: Allocator, io: Io, svm: String, version: String) ![]u8 {
+    return resolveFor(a, io, svm, version, builtin.os.tag == .windows);
+}
+
+fn resolveFor(a: Allocator, io: Io, svm: String, version: String, windows: bool) ![]u8 {
+    if (!windows) return executable(a, svm, version);
+    const release = try releaseVersion(version);
+    const file = try std.fmt.allocPrint(a, "solc-{s}", .{release});
     defer a.free(file);
+    const base = try std.fs.path.join(a, &.{ svm, release, file });
+    errdefer a.free(base);
+    const candidate = try std.mem.concat(a, u8, &.{ base, ".exe" });
+    errdefer a.free(candidate);
+    if (!try available(io, candidate, true) and try available(io, base, true)) {
+        a.free(candidate);
+        return base;
+    }
+    a.free(base);
+    return candidate;
+}
+
+pub fn isInstalled(a: Allocator, io: Io, svm: String, version: String) !bool {
+    const file = try resolveExecutable(a, io, svm, version);
+    defer a.free(file);
+    return available(io, file, builtin.os.tag == .windows);
+}
+
+fn available(io: Io, file: String, windows: bool) !bool {
     const dir = Io.Dir.cwd();
     const stat = dir.statFile(io, file, .{}) catch |err| switch (err) {
         error.FileNotFound => return false,
         else => return err,
     };
     if (stat.kind != .file or stat.size == 0) return false;
-    if (builtin.os.tag == .windows and try isArchive(io, file)) return false;
+    if (windows and try isArchive(io, file)) return false;
     dir.access(io, file, .{ .execute = true }) catch |err| switch (err) {
         error.FileNotFound, error.AccessDenied, error.PermissionDenied => return false,
         else => return err,
@@ -316,4 +344,26 @@ test "Windows ZIP validates, installs only runtime files and repairs an exact ca
     try tmp.dir.writeFile(t.io, .{ .sub_path = "solc-0.6.12.exe", .data = "unrelated" });
     try t.expectError(error.ExistingCompilerMismatch, installWindowsZip(a, t.io, file, &bytes, digest));
     try t.expectEqualStrings("unrelated", try tmp.dir.readFileAlloc(t.io, "solc-0.6.12.exe", a, .limited(32)));
+}
+
+test "Windows resolution accepts the upstream suffixless binary and the Zig install path" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var path: [Io.Dir.max_path_bytes]u8 = undefined;
+    const root = path[0..try tmp.dir.realPath(t.io, &path)];
+    const a = t.allocator;
+    const base = try std.fs.path.join(a, &.{ root, "0.8.30", "solc-0.8.30" });
+    defer a.free(base);
+    const windows = try resolveFor(a, t.io, root, "0.8.30", true);
+    defer a.free(windows);
+    try t.expect(std.mem.endsWith(u8, windows, "solc-0.8.30.exe"));
+    try publishVerified(t.io, base, "MZsvm", null);
+    const upstream = try resolveFor(a, t.io, root, "0.8.30", true);
+    defer a.free(upstream);
+    try t.expectEqualStrings(base, upstream);
+    try publishVerified(t.io, windows, "MZzig", null);
+    const installed = try resolveFor(a, t.io, root, "0.8.30", true);
+    defer a.free(installed);
+    try t.expectEqualStrings(windows, installed);
 }

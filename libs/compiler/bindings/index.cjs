@@ -114,6 +114,14 @@ const severityLevel = { error: 0, warning: 1, info: 2, information: 2 }
 function checkOptions(opts) {
 	if (opts.compilerSeverity != null && !Object.hasOwn(severityLevel, opts.compilerSeverity.toLowerCase()))
 		throw new Error(`Unsupported compiler severity filter "${opts.compilerSeverity}"`)
+	if (opts.remappings != null) {
+		if (!Array.isArray(opts.remappings)) throw new TypeError('Expected a remapping array.')
+		for (const rule of opts.remappings) {
+			const split = typeof rule === 'string' ? rule.indexOf('=') : -1
+			if (split <= 0 || !rule.slice(0, split).split(':').at(-1).trim() || !rule.slice(split + 1).trim())
+				throw new TypeError(`Invalid remapping "${rule}"`)
+		}
+	}
 	const settings = opts.solcSettings
 	if (settings !== undefined && (!settings || typeof settings !== 'object' || Array.isArray(settings))) {
 		throw new TypeError('solcSettings override must be provided as an object.')
@@ -280,6 +288,23 @@ function settings(opts, language, { requireAst = false, withMetadata = false, vi
 	return { json: JSON.stringify({ viaIR: viaIr, evmVersion, remappings, optimizer, ...extra }) }
 }
 
+// Hardhat build info may list just the units of an earlier compilation.
+// Such a list would silently suppress every artifact for an unrelated request.
+function selectsInput(selection, req, root) {
+	if (Object.hasOwn(selection, '*')) return true
+	if (req.op === 'compile') return req.sources.some(({ path }) => Object.hasOwn(selection, path))
+	const names = new Set(Object.keys(selection).map((name) => resolve(root, name)))
+	return req.files.some((file) => {
+		if (names.has(resolve(file))) return true
+		try {
+			return names.has(require('node:fs').realpathSync(file))
+		} catch {
+			// Let the native file loader report missing or unreadable inputs.
+			return false
+		}
+	})
+}
+
 let contractLogging
 function open(opts, project, { overrideVersion = false, requireSolc = opts.language !== 'vyper' } = {}) {
 	checkOptions(opts)
@@ -293,11 +318,9 @@ function open(opts, project, { overrideVersion = false, requireSolc = opts.langu
 		}
 	}
 	if (!project || project.layout === 'synthetic') check(preflight)
-	const solc = join(svm(), preflight, `solc-${preflight}${process.platform === 'win32' ? '.exe' : ''}`)
 	const session = create(
 		JSON.stringify({
 			...env(),
-			solc,
 			svm: svm(),
 			version: project ? version : preflight,
 			override_version: overrideVersion,
@@ -391,6 +414,8 @@ class Compiler {
 			const { settings: profile, standard, libraries } = call(session, { op: 'defaults' })
 			options.libraryPaths ??= libraries
 			const { viaIR, ...rest } = standard ?? {}
+			if (!projectBuild && rest.outputSelection && !selectsInput(rest.outputSelection, req, options.root))
+				delete rest.outputSelection
 			// Merge using the public option names. Translate to solc keys
 			// only after resolving constructor, project and call precedence.
 			if (rest.metadata?.appendCBOR != null) {
@@ -716,12 +741,24 @@ function checkContractOutput(value) {
 			(param) =>
 				record(param) &&
 				isString(param.type) &&
-				param.type.length > 0 &&
+				/^[A-Za-z_$][\w$]*(?:\[\d*\])*$/.test(param.type) &&
+				(!param.components?.length || /^tuple(?:\[\d*\])*$/.test(param.type)) &&
 				(param.name == null || isString(param.name)) &&
 				(param.internalType == null || isString(param.internalType)) &&
 				(param.indexed == null || (event && typeof param.indexed === 'boolean')) &&
-				(param.components == null || parameters(param.components)),
+				(!Object.hasOwn(param, 'components') || parameters(param.components)),
 		)
+	const unique = new Set()
+	const validAbiKind = (item) => {
+		if (!abiKinds.includes(item.type)) return false
+		if (['constructor', 'receive', 'fallback'].includes(item.type)) {
+			if (unique.has(item.type)) return false
+			unique.add(item.type)
+		}
+		if (item.payable != null && typeof item.payable !== 'boolean') return false
+		if (item.constant != null && typeof item.constant !== 'boolean') return false
+		return !(item.stateMutability == null && item.payable && item.constant)
+	}
 	if (!record(value)) throw new TypeError('Expected a contract object.')
 	if (
 		value.abi != null &&
@@ -729,7 +766,7 @@ function checkContractOutput(value) {
 			!Array.from(value.abi).every(
 				(item) =>
 					record(item) &&
-					abiKinds.includes(item.type) &&
+					validAbiKind(item) &&
 					(!['function', 'error', 'event'].includes(item.type) || typeof item.name === 'string') &&
 					(['fallback', 'receive'].includes(item.type) || parameters(item.inputs, item.type === 'event')) &&
 					(item.type !== 'function' || parameters(item.outputs)) &&
@@ -757,7 +794,7 @@ function checkContractOutput(value) {
 			!meta.output.abi.every((item) => record(item) && isString(item.type)) ||
 			!record(meta.settings) ||
 			!record(meta.settings.optimizer) ||
-			!isMap(meta.sources, record) ||
+			!isMap(meta.sources, (source) => record(source) && isString(source.keccak256)) ||
 			!Number.isInteger(meta.version)
 		)
 			throw new TypeError('Invalid contract metadata.')
@@ -817,7 +854,10 @@ function checkContractOutput(value) {
 			throw new TypeError('Invalid bytecode metadata.')
 		if (
 			code != null &&
-			(!record(code) || (!isString(code.object) && !(code === deployedBytecode && record(code.bytecode))))
+			(!record(code) ||
+				(code.object !== undefined
+					? !isString(code.object)
+					: code !== deployedBytecode || (code.bytecode != null && !record(code.bytecode))))
 		)
 			throw new TypeError('Invalid bytecode object.')
 	}

@@ -48,6 +48,9 @@ pub const Settings = struct {
     metadata_hash: ?enum { none, ipfs, bzzr1 } = null,
     /// null inherits the project mappings. An empty slice explicitly clears them.
     remappings: ?[]const String = null,
+    /// Foundry treats non-.sol paths as directories. Use .solc to keep
+    /// literal prefixes and destinations, including generated file aliases.
+    remapping_format: enum { foundry, solc } = .foundry,
     parse_only: bool = false,
     /// Complete standard JSON settings, including outputSelection. Use for
     /// backend-specific options. Mutually exclusive with typed overrides.

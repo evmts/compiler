@@ -58,6 +58,9 @@ const b = out.contract("B.sol", "B") orelse return error.MissingContract;
   defaults. The typed options support optimizer, EVM version, IR pipeline,
   remappings, metadata hash and parse-only output. Project builds inherit
   remappings when the field is null. Use `.remappings = &.{}` to clear them.
+  The default `.remapping_format = .foundry` normalizes directory slashes.
+  Use `.remapping_format = .solc` for literal solc prefixes and targets.
+  This applies to typed settings and the JSON form.
 - Set `Options.solc_version` to the trusted compiler release to apply the
   Foundry 0.19.5 compatibility rules for supported EVM versions and optional
   settings. Node selects this from the installed version. Standalone Node compiler calls default
@@ -247,10 +250,14 @@ to solc's allowed paths. The Foundry adapter merges explicit mappings from TOML 
 before adding conventional library mappings for lib/*/src. A TOML solc
 path is ignored. Select a trusted executable explicitly. The Hardhat adapter reads compiler settings
 from the newest external build-info JSON with deterministic filename tie breaking.
-If a partial record cannot be decoded, the compiler uses the supplied options and defaults.
+If the record is unreadable, larger than 128 MiB, or malformed, the compiler
+uses the supplied options and defaults.
+For direct Node compilations, a file-specific output selection inferred from a
+previous build applies only if it names a current input. Wildcards and explicit
+caller selections still apply.
 JavaScript configuration is never executed. Reopen after a settings change.
-Source files are reread in sorted order on each call. Project source unit
-names are root-relative inside the standard JSON graph and build records.
+Source files are reread in sorted order on each call. Project source units
+normally use root-relative names in standard JSON and build records.
 Absolute library and output settings follow the resolved source names. If a disk
 import introduces an additional name for a configured file, the compiler uses
 the returned source graph to retry the request once with the missing settings.
@@ -288,8 +295,12 @@ inline Solidity on the Foundry and Hardhat Node compilers. Search paths
 are deduplicated after canonicalization. If explicitly supplied disk files
 span projects, the Node binding keeps all their canonical names absolute.
 The same applies to project inventories with external sources and disk
-requests with absolute import prefixes. In those cases, reducing names to
-project-relative keys could change which rule matches a relative import.
+requests with absolute import prefixes. The resolver also keeps absolute names
+when a root context must distinguish local sources from allowed external imports.
+In absolute graphs, bare imports through an input directory such as `src/`
+resolve to the same units as relative imports. Explicit remappings have priority.
+Project-relative contexts, library addresses and output selections continue
+to apply to the corresponding local units.
 An absolute import of a supplied project unit resolves to that unit, including
 when a remapping produced the absolute name. Disk builds with relative
 unit names translate project contexts into the same relative coordinates.
@@ -317,6 +328,8 @@ solc may require Rosetta on Apple Silicon. Newer ARM64 releases use the
 official Solidity manifest. For historical Windows ZIP releases, only
 solc and the runtime libraries are installed. Reinstalling can repair
 a ZIP cached as an executable if it exactly matches the verified download.
-Existing executables are trusted. `Solc.executable` takes the allocator, root and version and returns
-a caller-owned path to pass to `Options.solc`. Retain the path until
-compiler destruction. Builds never perform implicit installs.
+Existing executables are trusted. `Solc.executable` returns the default install path. For existing
+installations, `Solc.resolveExecutable(allocator, io, svm_root, version)`
+also checks the suffixless Windows path used by svm-rs. Both return a
+caller-owned path to pass to `Options.solc`. Retain the path until compiler
+destruction. Builds never perform implicit installs.
