@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use foundry_compilers::artifacts::{Settings, SolcInput, SolcLanguage, Source, Sources};
 use foundry_compilers::solc::Solc;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 use crate::internal::errors::{map_err_with_context, Error, Result};
 
@@ -58,7 +58,7 @@ pub fn inject_edges(
   ensure_no_inline_assembly(body)?;
 
   let before_statements = parse_statements(before_snippets, solc, settings)?;
-  let after_statements = parse_statements(after_snippets, solc, settings)?;
+  let after_statements = scope_declarations(parse_statements(after_snippets, solc, settings)?);
 
   if !before_statements.is_empty() || !after_statements.is_empty() {
     let statements = body
@@ -309,6 +309,18 @@ fn parse_statements(snippets: &[String], solc: &Solc, settings: &Settings) -> Re
     .and_then(|value| value.as_array())
     .ok_or_else(|| Error::new("Instrumentation snippet missing statements array"))?;
   Ok(statements.to_vec())
+}
+
+/// `after` hooks are copied to every exit, so two copies can land in the same scope. Wrap hooks that
+/// declare locals in their own block to keep the copies from redeclaring each other's names.
+fn scope_declarations(statements: Vec<Value>) -> Vec<Value> {
+  let declares_locals = statements
+    .iter()
+    .any(|statement| node_type(statement) == Some("VariableDeclarationStatement"));
+  if !declares_locals {
+    return statements;
+  }
+  vec![json!({ "nodeType": "Block", "src": "0:0:0", "statements": statements })]
 }
 
 fn clone_statements(statements: &[Value], next_id: &mut i64) -> Vec<Value> {

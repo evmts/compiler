@@ -264,13 +264,33 @@ fn serialise_normalised_type(node: &Value) -> Result<String, AstError> {
   serde_json::to_string(&clone).map_err(|err| AstError::JsonError(err.to_string()))
 }
 
+/// Fields that do not affect which type a node names: source positions, mapping labels, and the
+/// annotations solc only adds once a unit has been analysed.
+const NON_TYPE_FIELDS: [&str; 16] = [
+  "id",
+  "src",
+  "nameLocation",
+  "nameLocations",
+  "keyName",
+  "keyNameLocation",
+  "valueName",
+  "valueNameLocation",
+  "referencedDeclaration",
+  "typeDescriptions",
+  "scope",
+  "commonType",
+  "isConstant",
+  "isLValue",
+  "isPure",
+  "lValueRequested",
+];
+
 fn normalise_type_node(node: &mut Value) {
   match node {
     Value::Object(map) => {
-      map.remove("id");
-      map.remove("src");
-      map.remove("referencedDeclaration");
-      map.remove("typeDescriptions");
+      for key in NON_TYPE_FIELDS {
+        map.remove(key);
+      }
       if map.get("nodeType").and_then(Value::as_str) == Some("ElementaryTypeName") {
         if let Some(Value::String(name)) = map.get_mut("name") {
           match name.as_str() {
@@ -442,6 +462,88 @@ mod proptests {
     }
   }
 
+  /// Canonical Solidity spelling plus the same type as solc emits it while only parsing and after
+  /// analysis.
+  fn type_name() -> impl Strategy<Value = (String, Value, Value)> {
+    let leaf = prop_oneof![
+      elementary_type_pair().prop_map(|(alias, canonical)| (
+        canonical.to_string(),
+        json!({ "nodeType": "ElementaryTypeName", "name": alias }),
+        json!({ "nodeType": "ElementaryTypeName", "name": canonical }),
+      )),
+      prop_oneof![Just("P"), Just("E"), Just("Lib.P")].prop_map(|name| {
+        let node = |location: &str| {
+          json!({
+            "nodeType": "UserDefinedTypeName",
+            "pathNode": {
+              "nodeType": "IdentifierPath",
+              "name": name,
+              "nameLocations": [location]
+            }
+          })
+        };
+        (name.to_string(), node("1:1:0"), node("7:1:0"))
+      }),
+    ];
+    leaf.prop_recursive(3, 12, 2, |inner| {
+      prop_oneof![
+        (inner.clone(), proptest::option::of(1u8..4)).prop_map(
+          |((name, parsed, analysed), length)| {
+            let Some(length) = length else {
+              return (
+                format!("{name}[]"),
+                json!({ "nodeType": "ArrayTypeName", "baseType": parsed }),
+                json!({ "nodeType": "ArrayTypeName", "baseType": analysed }),
+              );
+            };
+            let value = length.to_string();
+            (
+              format!("{name}[{length}]"),
+              json!({
+                "nodeType": "ArrayTypeName",
+                "baseType": parsed,
+                "length": { "nodeType": "Literal", "kind": "number", "value": value }
+              }),
+              json!({
+                "nodeType": "ArrayTypeName",
+                "baseType": analysed,
+                "length": {
+                  "nodeType": "Literal",
+                  "kind": "number",
+                  "value": value,
+                  "isConstant": false,
+                  "isLValue": false,
+                  "isPure": true,
+                  "lValueRequested": false
+                }
+              }),
+            )
+          }
+        ),
+        (elementary_type_pair(), inner).prop_map(
+          |((alias, canonical), (name, parsed, analysed))| {
+            let mapping = |key: &str, value: Value, label: &str, location: &str| {
+              json!({
+                "nodeType": "Mapping",
+                "keyType": { "nodeType": "ElementaryTypeName", "name": key },
+                "keyName": label,
+                "keyNameLocation": location,
+                "valueType": value,
+                "valueName": label,
+                "valueNameLocation": location
+              })
+            };
+            (
+              format!("mapping({canonical} => {name})"),
+              mapping(alias, parsed, "", "-1:-1:-1"),
+              mapping(canonical, analysed, "label", "9:5:0"),
+            )
+          }
+        ),
+      ]
+    })
+  }
+
   proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
@@ -499,6 +601,13 @@ mod proptests {
       let sig_b = function_signature(&fn_b).expect("sig b");
       prop_assert_eq!(sig_a.len(), pairs.len());
       prop_assert_eq!(sig_a, sig_b);
+    }
+
+    #[test]
+    fn type_keys_match_exactly_when_the_types_do(a in type_name(), b in type_name()) {
+      let key = |node: &Value| serialise_normalised_type(node).expect("type key");
+      prop_assert_eq!(key(&a.1), key(&a.2));
+      prop_assert_eq!(key(&a.1) == key(&b.2), a.0 == b.0);
     }
 
     #[test]
