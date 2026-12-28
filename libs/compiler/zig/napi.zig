@@ -133,7 +133,7 @@ const Session = struct {
 };
 
 const Request = struct {
-    op: enum { compile, files, project, contract, paths, defaults, parse, shadow, edges, variables, functions, validate, installed, install, hex },
+    op: enum { compile, files, project, contract, paths, defaults, parse, shadow, edges, variables, functions, validate, installed, install, hex, placeholder },
     language: tevm.Language = .solidity,
     sources: []const tevm.Source = &.{},
     files: []const String = &.{},
@@ -204,6 +204,9 @@ fn loadFiles(a: Allocator, io: std.Io, req: Request, language: *tevm.Language, p
         for (inputs, paths) |source, *path| path.* = source.path;
         const names = try project.?.diskNames(a, paths, req.settings);
         for (inputs, names) |*source, name| source.path = name;
+    } else if (std.fs.path.sep != '/' and language.* == .solidity) {
+        // solc joins relative imports with forward slashes only.
+        for (inputs) |*source| source.path = try std.mem.replaceOwned(u8, a, source.path, "\\", "/");
     }
     return inputs;
 }
@@ -246,6 +249,12 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
         .install => {
             try tevm.Solc.install(gpa, compiler.io, req.svm, req.target);
             return "null";
+        },
+        .placeholder => {
+            // solc abbreviates "<source unit>:<library>" to 17 hash bytes.
+            var hash: [32]u8 = undefined;
+            std.crypto.hash.sha3.Keccak256.hash(req.target, &hash, .{});
+            return encode(a, try std.fmt.allocPrint(a, "__${x}$__", .{hash[0..17]}));
         },
         .hex => return encode(a, try (try tevm.Bytecode.fromHex(a, req.target)).toHex(a)),
         .defaults => return encode(a, .{ .version = s.init_options.version, .settings = (s.project orelse return error.MissingProject).settings, .standard = s.project.?.hardhat_settings, .libraries = s.project.?.paths.libraries }),

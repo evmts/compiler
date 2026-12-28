@@ -166,6 +166,16 @@ pub fn Compiler(comptime config: Config) type {
             }
         }
 
+        // The persistent cache is optional. Preserve allocation and cancellation
+        // errors, but do not discard a compilation when storage is unavailable.
+        fn persist(entry: DiskCache, io: Io, response: String) !bool {
+            entry.save(io, response) catch |err| switch (@as(anyerror, err)) {
+                error.OutOfMemory, error.Canceled => return err,
+                else => return false,
+            };
+            return true;
+        }
+
         fn compileOnce(self: *Self, language: Input.Language, sources: []const Input.Source, settings: Input.Settings, token: ?u32) !?Output {
             var size = if (settings.json) |json| json.len else @as(usize, 0);
             if (settings.evm_version) |version| size +|= version.len;
@@ -190,8 +200,7 @@ pub fn Compiler(comptime config: Config) type {
                                 if (self.binary_digest == null) self.binary_digest = try DiskCache.executableDigest(self.io, self.options.solc);
                                 const entry = try DiskCache.init(a, dir, self.binary_digest.?, request);
                                 defer entry.deinit(a);
-                                try entry.save(self.io, cache.response);
-                                self.cache.?.persisted = true;
+                                self.cache.?.persisted = try persist(entry, self.io, cache.response);
                             }
                         }
                         const id = if (self.generation < std.math.maxInt(u32)) self.generation else null;
@@ -212,7 +221,10 @@ pub fn Compiler(comptime config: Config) type {
                     disk = try DiskCache.init(a, dir, self.binary_digest.?, request);
                 }
             }
-            const saved = if (disk) |entry| try entry.load(a, self.io, @min(remaining, config.max_output_bytes)) else null;
+            const saved = if (disk) |entry| entry.load(a, self.io, @min(remaining, config.max_output_bytes)) catch |err| switch (@as(anyerror, err)) {
+                error.OutOfMemory, error.Canceled => return err,
+                else => null,
+            } else null;
             const response = saved orelse try config.backend.run(a, self.io, self.options, language, request, config.max_output_bytes);
             defer if (!retained) a.free(response);
             if (response.len > config.max_output_bytes) return error.StreamTooLong;
@@ -221,13 +233,10 @@ pub fn Compiler(comptime config: Config) type {
             if (config.cache_bytes != 0 and eligible and !out.hasCompilerErrors() and
                 request.len <= config.cache_bytes and response.len <= config.cache_bytes - request.len)
             {
-                if (disk) |entry| {
-                    if (saved == null) {
-                        try entry.save(self.io, response);
-                    } else out.cache_hit = true;
-                }
+                out.cache_hit = saved != null;
+                const persisted = if (disk) |entry| out.cache_hit or try persist(entry, self.io, response) else false;
                 self.evict();
-                self.cache = .{ .request = request, .response = response, .persisted = disk != null };
+                self.cache = .{ .request = request, .response = response, .persisted = persisted };
                 self.generation +|= 1;
                 if (self.generation < std.math.maxInt(u32)) out.memo_token = self.generation;
                 retained = true;

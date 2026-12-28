@@ -479,3 +479,42 @@ theorem winner_target (alias candidate : Entry)
   exact unique (ec (by omega)) (ep (by omega))
 
 end ImportAlias
+
+namespace NamedSelection
+
+/- Model the worklist over a stable, complete parse graph. A vertex may
+   be an explicit source or a callback, regardless of its position on a
+   path. The final inventory projection alone distinguishes them. -/
+variable {Key : Type} (imports : Key → List Key) (root : Key)
+
+inductive Reach : Key → Prop where
+  | start : Reach root
+  | step {source target : Key} : Reach source → target ∈ imports source → Reach target
+
+def Sound (keys : List Key) := ∀ k ∈ keys, Reach imports root k
+
+theorem expansion_sound (source : Key) (pending : List Key)
+    (ok : Sound imports root (source :: pending)) :
+    Sound imports root (imports source ++ pending) := by
+  intro k hk
+  rcases List.mem_append.mp hk with child | old
+  · exact .step (ok source (by simp)) child
+  · exact ok k (List.mem_cons_of_mem _ old)
+
+-- At worklist exhaustion every child of every visited key was visited.
+-- Reachability does not require the intermediate vertices to be inputs.
+theorem exhaustion_complete (seen : List Key) (initial : root ∈ seen)
+    (closed : ∀ s ∈ seen, ∀ t ∈ imports s, t ∈ seen)
+    (key : Key) (path : Reach imports root key) : key ∈ seen := by
+  induction path with
+  | start => exact initial
+  | step _ edge ih => exact closed _ ih _ edge
+
+theorem selected_exactly [DecidableEq Key] (seen inputs : List Key)
+    (sound : Sound imports root seen) (initial : root ∈ seen)
+    (closed : ∀ s ∈ seen, ∀ t ∈ imports s, t ∈ seen) (key : Key) :
+    key ∈ inputs.filter (fun k => decide (k ∈ seen)) ↔ key ∈ inputs ∧ Reach imports root key := by
+  simp only [List.mem_filter, decide_eq_true_eq]
+  exact and_congr_right fun _ => ⟨sound key, exhaustion_complete imports root seen initial closed key⟩
+
+end NamedSelection

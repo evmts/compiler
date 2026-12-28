@@ -122,8 +122,9 @@ fn vyperSelection(selection: *Value) !void {
     }
 }
 
+// Windows projects may end a directory with either separator.
 fn needsSlash(value: String) bool {
-    return !std.mem.endsWith(u8, value, "/") and !std.mem.endsWith(u8, value, ".sol");
+    return !std.fs.path.isSep(value[value.len - 1]) and !std.mem.endsWith(u8, value, ".sol");
 }
 
 // foundry-compilers-artifacts-solc 0.19.5 Remapping::fmt treats both

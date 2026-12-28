@@ -476,6 +476,7 @@ class Compiler {
 		const output = new CompileOutput(response, {
 			...options,
 			language,
+			listed: req.op === 'files',
 			primary: req.inline ? req.sources[0]?.path : undefined,
 			select: req.op === 'contract' ? req.target : undefined,
 		})
@@ -1026,6 +1027,24 @@ function displayPath(file, slashPaths) {
 	return slashPaths === false ? file.replaceAll('/', '\\') : file.replaceAll('\\', '/')
 }
 
+// solc derives each placeholder from "<source unit>:<library>". Rename both
+// so that linkers can use either the offsets or the qualified name.
+function renameLinks(code, rename) {
+	if (!code?.linkReferences) return
+	const references = {}
+	for (const [unit, libraries] of Object.entries(code.linkReferences)) {
+		const path = rename(unit)
+		const group = (references[path] ??= {})
+		for (const [name, slots] of Object.entries(libraries)) {
+			group[name] = [...(group[name] ?? []), ...slots]
+			if (path === unit || !code.object) continue
+			const [from, to] = [unit, path].map((file) => call(tools, { op: 'placeholder', target: `${file}:${name}` }))
+			code.object = code.object.replaceAll(from, () => to)
+		}
+	}
+	code.linkReferences = references
+}
+
 function projectSource(paths, name, slashPaths) {
 	if (process.platform === 'win32') name = name.replace(/^\/@drive\/([A-Za-z])\//, '$1:/')
 	// Import callbacks return logical source names even for files loaded
@@ -1063,11 +1082,11 @@ class CompileOutput {
 		const sourcePathFor = (path) => {
 			if (virtual && path === response.virtualKey) return virtual
 			if (response.projectPaths) return projectSource(response.projectPaths, path, opts.slashPaths)
-			return path
+			return opts.listed ? displayPath(path, opts.slashPaths) : path
 		}
 		// Preserve byte offsets and solc's original message, but expose one
 		// consistent identity for artifact keys and diagnostic locations.
-		if (response.projectPaths || virtual) {
+		if (response.projectPaths || virtual || opts.listed) {
 			for (const item of raw.errors ?? []) {
 				for (const location of [item.sourceLocation, ...(item.secondarySourceLocations ?? [])]) {
 					if (location?.file) location.file = sourcePathFor(location.file)
@@ -1100,12 +1119,25 @@ class CompileOutput {
 		if (project) raw.errors ??= []
 		else if (!raw.errors?.length) delete raw.errors
 		const sources = []
-		for (const path of new Set([...Object.keys(raw.sources), ...Object.keys(raw.contracts)])) {
+		const paths = new Map()
+		for (const path of [...Object.keys(raw.sources), ...Object.keys(raw.contracts)]) {
+			if (!paths.has(path)) paths.set(path, sourcePathFor(path))
+		}
+		// Foundry 0.19.5 compiles listed files under absolute names, which also
+		// appear in ASTs and link references. Project and virtual builds use
+		// relative names there and only publish absolute source and contract keys.
+		const renamed = !vyper && opts.listed
+		const rename = (unit) => paths.get(unit) ?? sourcePathFor(unit)
+		for (const [path, sourcePath] of paths) {
 			const file = Object.hasOwn(raw.sources, path) ? raw.sources[path] : {}
 			const items = Object.hasOwn(raw.contracts, path) ? raw.contracts[path] : {}
-			const sourcePath = sourcePathFor(path)
 			const ast = vyper ? undefined : file.ast
 			if (ast) normalizeNodes(ast)
+			if (ast && renamed) {
+				for (const node of [ast, ...ast.nodes]) {
+					if (paths.has(node.absolutePath)) node.absolutePath = paths.get(node.absolutePath)
+				}
+			}
 			if (vyper) file.ast = {}
 			if (sourcePath !== path) {
 				for (const obj of [raw.contracts, raw.sources]) {
@@ -1118,6 +1150,7 @@ class CompileOutput {
 			const contracts = []
 			for (const [name, item] of Object.entries(items)) {
 				const deployed = item.evm?.deployedBytecode
+				if (renamed) for (const code of [item.evm?.bytecode, deployed]) renameLinks(code, rename)
 				if (deployed?.immutableReferences && !Object.keys(deployed.immutableReferences).length)
 					delete deployed.immutableReferences
 				item.abi?.sort(byAbiKind)

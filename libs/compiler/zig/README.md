@@ -84,7 +84,10 @@ const b = out.contract("B.sol", "B") orelse return error.MissingContract;
   Set `Options.cache_dir` with an absolute solc path for cross-instance reuse.
   This hashes the compiler binary once per instance, keys on the full standard
   JSON input, bounds entry size, checks for accidental corruption and publishes
-  atomically. Clear old entries by removing this dedicated directory. Only use
+  atomically. A cache read failure is a miss. A failed cache write keeps the
+  successful result in memory and is retried on the next writable hit.
+  Requested artifacts and build records still report publication failures.
+  Clear old entries by removing this dedicated directory. Only use
   a trusted directory. For exact input capture, set `capture_input` and read
   `out.input`. The input and output byte limits
   bound serialized data. Use OS process isolation and resource limits when
@@ -150,6 +153,10 @@ It assumes project-relative prefixes and the original order for tie breaking.
 The separate import alias model assumes one alias for each observed importer
 and spelling. It proves that the exact alias beats earlier configured rules
 and that a shorter matching alias cannot change the selected target.
+The named-selection model checks worklist expansion and the final inventory
+projection given a complete import graph and a closed, reachable visited set.
+An exhaustive Zig test compares every three-unit graph and entry point
+with Floyd-Warshall reachability, including callback intermediaries.
 Z3 checks selected artifact restoration after a cache hit,
 preservation of unrelated files, 64-bit capacity arithmetic and ASCII nibble
 conversion. These models cover selected properties. File digests detect
@@ -300,18 +307,24 @@ span projects, the Node binding keeps all their canonical names absolute.
 The same applies to project inventories with external sources and disk
 requests with absolute import prefixes. The resolver also keeps absolute names
 when a root context must distinguish local sources from allowed external imports.
-For absolute graphs on solc 0.7.3 and later, a parsing pass discovers import
-directives. After applying the configured remappings, the resolver gives
-bare local imports and relative imports of the same file one identity.
-Aliases are scoped to the importing file. Missing, ambiguous and include-only
-imports retain solc's search behavior. Older compilers have no parsing mode
-and retain standard solc import names.
+On solc 0.7.3 and later a parsing pass discovers import directives for
+absolute graphs, Windows drive paths and recovery of absolute imports. After
+applying the configured remappings, the resolver gives bare local imports and
+relative imports of the same file one identity. Aliases are scoped to the
+importing file. Missing, ambiguous and include-only imports retain solc's
+search behavior. Older compilers have no parsing mode and retain standard
+solc import names. An absolute path literal in their supplied sources still
+maps to the supplied unit for that file.
 Project-relative contexts, library addresses and output selections continue
 to apply to the corresponding local units. On Windows, the disk resolver
 encodes a drive prefix such as `C:/` as `/@drive/C/` in absolute standard
 JSON units and remapping rules. This keeps the drive colon distinct from
 solc's context delimiter. File operations and the Node artifact paths
 use the original drive. Set `slashPaths: false` for Windows separators.
+Raw output always uses file paths for contract and source keys. As with
+Foundry 0.19.5, `compileFiles` also uses them for link references, library
+placeholders and AST paths, whereas project builds keep the root-relative
+source unit names there.
 An absolute import of a supplied project unit resolves to that unit, including
 when a remapping produced the absolute name. Disk builds with relative
 unit names translate project contexts into the same relative coordinates.
