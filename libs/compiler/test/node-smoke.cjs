@@ -2997,6 +2997,88 @@ test('absolute aliases cannot turn missing imports into include path lookups', (
 	}
 })
 
+test('absolute imports reach units that solc cannot read under that name', {
+	skip: process.platform === 'win32',
+}, (t) => {
+	for (const solcVersion of ['0.6.12', '0.8.7', '0.8.30'].filter((v) => Compiler.isSolcVersionInstalled(v))) {
+		for (const [layout, target, setup] of [
+			['a supplied file', 'contracts/T.sol', () => {}],
+			[
+				'a linked package',
+				'node_modules/pkg/T.sol',
+				(root, dir) => {
+					mkdirSync(join(root, 'node_modules'))
+					mkdirSync(join(dir, 'pkg'))
+					require('node:fs').symlinkSync(join(dir, 'pkg'), join(root, 'node_modules/pkg'))
+				},
+			],
+		]) {
+			const dir = workspace(t),
+				root = join(dir, 'app'),
+				a = join(root, 'contracts/A.sol')
+			for (const path of ['contracts', 'vendor']) mkdirSync(join(root, path), { recursive: true })
+			setup(root, dir)
+			writeFileSync(join(root, target), 'contract T {}')
+			writeFileSync(
+				join(root, 'vendor/Dep.sol'),
+				`import "${root}/${target}"; import "${root}/vendor/Late.sol"; contract Dep is T {}`,
+			)
+			// solc reaches this importer only after the first recovery.
+			writeFileSync(join(root, 'vendor/Late.sol'), `import "${root}/${target}"; contract Late is T {}`)
+			writeFileSync(a, `import "../${target}"; import "../vendor/Dep.sol"; contract A is Dep { T t; }`)
+			const files = target.startsWith('contracts/') ? [a, join(root, target)] : [a]
+			const c = Compiler.fromHardhatRoot(root, { solcVersion, cacheEnabled: false })
+			for (const out of [c.compileProject(), c.compileFiles(files), c.compileContract('A')]) {
+				assert.equal(out.hasCompilerErrors(), false, `${solcVersion} ${layout}: ${JSON.stringify(out.errors)}`)
+				const units = Object.keys(out.artifactsJson.sources).filter((path) => path.endsWith('T.sol'))
+				assert.deepEqual(units, [join(root, target)])
+			}
+		}
+	}
+})
+
+test('import order does not decide whether a linked package is found', { skip: process.platform === 'win32' }, (t) => {
+	const dir = workspace(t),
+		root = join(dir, 'app')
+	for (const path of ['contracts', 'node_modules']) mkdirSync(join(root, path), { recursive: true })
+	mkdirSync(join(dir, 'pkg'))
+	require('node:fs').symlinkSync(join(dir, 'pkg'), join(root, 'node_modules/pkg'))
+	writeFileSync(join(dir, 'pkg/T.sol'), 'contract T {}')
+	const imports = [`import "${root}/node_modules/pkg/T.sol";`, 'import "../node_modules/pkg/T.sol";']
+	const c = Compiler.fromHardhatRoot(root, { cacheEnabled: false })
+	for (const [a, b] of [imports, imports.toReversed()]) {
+		writeFileSync(join(root, 'contracts/A.sol'), a + ' import "./B.sol"; contract A is B { T t; }')
+		writeFileSync(join(root, 'contracts/B.sol'), b + ' contract B is T {}')
+		const out = c.compileProject()
+		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+	}
+	// The include path finds this name. The project has no such file.
+	writeFileSync(join(root, 'contracts/A.sol'), 'import "pkg/T.sol"; contract A is T {}')
+	writeFileSync(join(root, 'contracts/B.sol'), `import "${root}/pkg/T.sol"; contract B is T {}`)
+	const out = c.compileProject()
+	assert.equal(out.hasCompilerErrors(), true)
+	assert.ok(JSON.stringify(out.errors).includes(root + '/pkg/T.sol'))
+})
+
+test('solc 0.4.11 compiles a contract selected by name', {
+	skip: !Compiler.isSolcVersionInstalled('0.4.11'),
+}, (t) => {
+	const root = workspace(t)
+	for (const path of ['contracts', 'vendor']) mkdirSync(join(root, path))
+	writeFileSync(join(root, 'contracts/A.sol'), 'import "../vendor/B.sol"; contract A is B {}')
+	writeFileSync(join(root, 'vendor/B.sol'), 'contract B { function f() public {} }')
+	writeFileSync(join(root, 'contracts/Bad.sol'), 'contract Bad is Missing {}')
+	const c = Compiler.fromHardhatRoot(root, { solcVersion: '0.4.11', cacheEnabled: false })
+	for (const name of ['A', 'B']) {
+		const out = c.compileContract(name)
+		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+		assert.deepEqual(
+			out.artifact.contracts[name].abi.map((item) => item.name),
+			['f'],
+		)
+	}
+})
+
 test('a blocked optional cache preserves memory builds and retries persistence', (t) => {
 	for (const layout of ['fromHardhatRoot', 'fromFoundryRoot']) {
 		const root = workspace(t)

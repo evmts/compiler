@@ -314,7 +314,8 @@ relative imports of the same file one identity. Aliases are scoped to the
 importing file. Missing, ambiguous and include-only imports retain solc's
 search behavior. Older compilers have no parsing mode and retain standard
 solc import names. An absolute path literal in their supplied sources still
-maps to the supplied unit for that file.
+maps to the supplied unit for that file. From solc 0.6.9, so does one in a file
+that solc first requests during a build.
 Project-relative contexts, library addresses and output selections continue
 to apply to the corresponding local units. On Windows, the disk resolver
 encodes a drive prefix such as `C:/` as `/@drive/C/` in absolute standard

@@ -772,6 +772,12 @@ fn dependencyPath(self: Project, a: Allocator, search: []const String, allowed: 
     return match;
 }
 
+// A relative name can come from an include path. An absolute one cannot.
+fn sameFile(self: Project, a: Allocator, search: []const String, allowed: []const String, unit: String, absolute: String) !bool {
+    const lhs = try self.dependencyPath(a, search, allowed, unit) orelse return false;
+    return std.mem.eql(u8, lhs, try self.dependencyPath(a, search, allowed, absolute) orelse return false);
+}
+
 fn dependency(self: Project, a: Allocator, search: []const String, allowed: []const String, key: String, remaining: *usize) !?Dependency {
     const file = try self.dependencyPath(a, search, allowed, key) orelse return null;
     const stat = try Dir.cwd().statFile(self.io, file, .{});
@@ -782,7 +788,7 @@ fn dependency(self: Project, a: Allocator, search: []const String, allowed: []co
 }
 
 fn parseBatch(a: Allocator, parser: anytype, batch: *std.ArrayList(Input.Source), parse: Input.Settings, excluded: *bool) !Output {
-    var parsed = try parser.compileSources(.solidity, batch.items, parse);
+    var parsed = try withUnits(try parser.compileSources(.solidity, batch.items, parse));
     errdefer parsed.deinit();
     // A single parser error suppresses every AST in a solc response.
     // Retry with the surviving units and retain the original graph for
@@ -802,7 +808,7 @@ fn parseBatch(a: Allocator, parser: anytype, batch: *std.ArrayList(Input.Source)
         }
         if (count == 0 or count == batch.items.len) break;
         batch.shrinkRetainingCapacity(count);
-        var retry = try parser.compileSources(.solidity, batch.items, parse);
+        var retry = try withUnits(try parser.compileSources(.solidity, batch.items, parse));
         std.mem.swap(Output, &parsed, &retry);
         retry.deinit();
     }
@@ -902,11 +908,15 @@ fn selectFiles(self: Project, a: Allocator, compiler: anytype, root: Dir, files:
         for (files) |file| if (!broken.contains(file)) {
             try valid.append(a, file);
         };
-        if (valid.items.len == 0 or valid.items.len == files.len) return .{ .files = files };
-        var retry = try parseInventory(&parser, root, valid.items, parse);
-        std.mem.swap(Output, &units, &retry);
-        retry.deinit();
-        if (units.hasCompilerErrors()) return .{ .files = files };
+        if (valid.items.len == 0) return .{ .files = files };
+        // solc 0.4.11 does not locate errors but still returns every AST.
+        // Without an AST, no declaration matches and all files compile.
+        if (valid.items.len < files.len) {
+            var retry = try parseInventory(&parser, root, valid.items, parse);
+            std.mem.swap(Output, &units, &retry);
+            retry.deinit();
+            if (units.hasCompilerErrors()) return .{ .files = files };
+        }
     }
     var selected: ?String = null;
     for (files) |file| {
@@ -1022,10 +1032,34 @@ fn readUnits(a: Allocator, compiler: anytype, root: Dir, names: []const String) 
 }
 
 fn parseInventory(parser: anytype, root: Dir, names: []const String, settings: Input.Settings) !Output {
-    if (path.sep == '/') return parser.compileFiles(root, names, settings);
+    if (path.sep == '/') return withUnits(try parser.compileFiles(root, names, settings));
     var scratch: std.heap.ArenaAllocator = .init(parser.allocator);
     defer scratch.deinit();
-    return parser.compileSources(.solidity, try readUnits(scratch.allocator(), parser, root, names), settings);
+    return withUnits(try parser.compileSources(.solidity, try readUnits(scratch.allocator(), parser, root, names), settings));
+}
+
+// solc 0.4.11 emits only the AST shape that 0.4.12 replaced. Selection reads
+// top-level contracts and imports, so give those nodes the current keys.
+fn withUnits(parsed: Output) !Output {
+    var out = parsed;
+    errdefer out.deinit();
+    const a = out.arena.allocator();
+    const sources = tree.get(out.raw, "sources") orelse return out;
+    if (sources.* != .object) return out;
+    for (sources.object.values()) |*src| {
+        if (tree.get(src.*, "ast") != null) continue;
+        const nodes = tree.list((tree.get(src.*, "legacyAST") orelse continue).*, "children") catch continue;
+        for (nodes.items) |*node| {
+            var fields = (tree.get(node.*, "attributes") orelse continue).*;
+            if (fields != .object) continue;
+            try fields.object.put(a, "nodeType", .{ .string = tree.text(node.*, "name") });
+            node.* = fields;
+        }
+        var unit: std.json.Value = .{ .object = .empty };
+        try unit.object.put(a, "nodes", .{ .array = nodes.* });
+        try src.object.put(a, "ast", unit);
+    }
+    return out;
 }
 
 test "Windows disk units keep drive letters out of solc remapping contexts" {
@@ -1217,7 +1251,7 @@ pub fn resolveDiskImports(self: Project, a: Allocator, compiler: anytype, source
             if (importsDrive(src.content)) break;
         } else return settings;
     }
-    return self.resolveImportEdges(a, compiler, sources, settings);
+    return self.resolveImportEdges(a, compiler, sources, &.{}, settings);
 }
 
 // Without a parsing mode, map absolute literals in the supplied text to
@@ -1285,7 +1319,9 @@ fn canParse(options: Options) bool {
     return version.order(.{ .major = 0, .minor = 7, .patch = 3 }) != .lt;
 }
 
-fn resolveImportEdges(self: Project, a: Allocator, compiler: anytype, sources: []const Input.Source, settings: Input.Settings) !Input.Settings {
+// `recovered` lists the units that this build had to read for solc, such as
+// files behind a package link.
+fn resolveImportEdges(self: Project, a: Allocator, compiler: anytype, sources: []const Input.Source, recovered: []const Input.Source, settings: Input.Settings) !Input.Settings {
     const absolute_graph = path.isAbsolute(sources[0].path);
     if (!canParse(compiler.options)) return settings;
     var arena: std.heap.ArenaAllocator = .init(compiler.allocator);
@@ -1303,6 +1339,8 @@ fn resolveImportEdges(self: Project, a: Allocator, compiler: anytype, sources: [
         if (std.mem.find(u8, src.content, "import") != null) try batch.append(tmp, src);
     }
     if (batch.items.len == 0) return settings;
+    var linked: std.StringHashMapUnmanaged(void) = .empty;
+    for (recovered) |src| try linked.put(tmp, src.path, {});
     const opts = try self.resolverOptions(tmp, compiler.options);
     const search = try std.mem.concat(tmp, String, &.{ &.{self.paths.root}, opts.include_paths });
     const allowed = try std.mem.concat(tmp, String, &.{ search, opts.allow_paths });
@@ -1330,7 +1368,8 @@ fn resolveImportEdges(self: Project, a: Allocator, compiler: anytype, sources: [
                 var resolved = try encodeImport(tmp, node, source.path, name, rules);
                 if (!absolute_graph and path.isAbsolute(resolved)) {
                     const unit_name = try self.sourceName(tmp, resolved);
-                    if (seen.get(unit_name) orelse false) resolved = unit_name;
+                    if ((seen.get(unit_name) orelse false) or
+                        (linked.contains(unit_name) and try self.sameFile(tmp, search, allowed, unit_name, resolved))) resolved = unit_name;
                 } else if (absolute_graph and !path.isAbsolute(resolved)) {
                     const local = try portableName(tmp, try resolve(tmp, self.paths.root, resolved));
                     if (seen.get(local) orelse false) {
@@ -1672,12 +1711,19 @@ fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const
         var alias_needed = false;
         {
             errdefer result.deinit();
+            var missing: std.StringHashMapUnmanaged(void) = .empty;
+            for (result.diagnostics) |d| if (recoverableImport(d)) |key| try missing.put(a, key, {});
             for (result.diagnostics) |d| {
                 const key = recoverableImport(d) orelse continue;
                 if (seen.contains(key)) continue;
-                if (encoded and drivePath(key)) {
-                    // Remappings and other importers use the encoded name.
-                    // Supply the plain one only if an alias has no effect.
+                const drive = encoded and drivePath(key);
+                const known = !drive and kind == .files and path.isAbsolute(key) and known: {
+                    const unit = try self.sourceName(a, key);
+                    break :known !path.isAbsolute(unit) and (seen.contains(unit) or missing.contains(unit));
+                };
+                if (drive or known) {
+                    // Remappings and other importers use the unit's own name.
+                    // Supply this one only if an alias has no effect.
                     // A later pass can find another importer of the file.
                     const parent = if (d.source_location) |loc| tree.text(loc, "file") else "";
                     const slot = try aliased.getOrPut(a, try std.mem.concat(a, u8, &.{ parent, ":", key }));
@@ -1696,13 +1742,6 @@ fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const
                 }
                 const owned = try a.dupe(u8, key);
                 try seen.put(a, owned, {});
-                if (kind == .files and path.isAbsolute(owned)) {
-                    const unit = try self.sourceName(a, owned);
-                    if (!path.isAbsolute(unit) and seen.contains(unit)) {
-                        alias_needed = true;
-                        continue;
-                    }
-                }
                 const dep = try self.dependency(a, search, allowed, owned, &remaining) orelse continue;
                 try sources.append(a, dep.source);
                 // solc can load a drive literal itself under a second name.
@@ -1711,7 +1750,7 @@ fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const
             // An unscoped prefix rule for T.sol could redirect T.solExtra.sol.
             // Discover every import in the same context before adding aliases.
             if (alias_needed) settings = if (canParse(compiler.options))
-                try self.resolveImportEdges(a, compiler, initial, settings)
+                try self.resolveImportEdges(a, compiler, initial, sources.items[initial.len..], settings)
             else
                 try self.aliasLiterals(a, sources.items, settings, @TypeOf(compiler.*).max_input_bytes);
             // A build record must replay without filesystem callbacks.
