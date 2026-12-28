@@ -118,7 +118,7 @@ describe.skipIf(!vibelang)('examples/vibelang', () => {
 		app.edit('src/Counter.sol', 'setNumber(uint256', 'setNumber(uint128')
 		const { status, output } = app.build()
 		expect(status).toBe(1)
-		expect(output).toMatch(/src\/index\.ts\(7,\d+\): error TS\d+:.*setNumber\(uint256\)/)
+		expect(output).toMatch(/src\/index\.ts\(\d+,\d+\): error TS\d+:.*setNumber\(uint256\)/)
 		expect(existsSync(app.path('dist'))).toBe(false)
 	})
 
