@@ -239,10 +239,17 @@ project and configured roots. It merges explicit mappings from TOML and remappin
 before adding conventional library mappings for lib/*/src. A TOML solc
 path is ignored. Select a trusted executable explicitly. The Hardhat adapter reads compiler settings
 from the newest external build-info JSON with deterministic filename tie breaking.
+If a partial record cannot be decoded, the compiler uses the supplied options and defaults.
 JavaScript configuration is never executed. Reopen after a settings change.
 Source files are reread in sorted order on each call. Project source unit
 names are root-relative inside the standard JSON graph and build records.
-JavaScript maps the resulting artifacts back to their absolute paths. Use `compileProject`
+Absolute library and output settings follow the resolved source names. If a disk
+import introduces an additional name for a configured file, the compiler uses
+the returned source graph to retry the request once with the missing settings.
+If solc cannot load an absolute import, the resolver supplies that file under
+its exact name only when its canonical path is within the project, search
+roots or explicitly allowed paths. In-memory sources retain their original keys. JavaScript maps project artifacts
+back to their absolute paths. Use `compileProject`
 for all Solidity sources, including the test and script trees in both Foundry and Hardhat. A contract name must be unique. `compileContract` uses solc in parsing mode
 to discover the selected unit and its transitive imports before type checking.
 Imported contracts can be selected directly. The search follows import
@@ -268,6 +275,11 @@ project-specific base, library and allowed paths. This also applies to
 inline Solidity on the Foundry and Hardhat Node compilers. Search paths
 are deduplicated after canonicalization. This requires trusted
 project configuration. Such results bypass the memory cache.
+
+For Vyper, the Node compiler supplies project library directories as search
+roots for `.vy` modules and `.vyi` interfaces. `libraryPaths` replaces those
+roots for that request. An empty list clears them. Explicit `searchPaths` in
+`vyperSettings` and `includePaths` still apply.
 
 Use `Solc.isInstalled(allocator, io, svm_root, "0.8.30")` to check a trusted
 SVM directory. `Solc.install` takes the same arguments. It downloads a missing

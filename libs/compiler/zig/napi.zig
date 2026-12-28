@@ -213,6 +213,8 @@ fn compileInputs(s: *Session, a: Allocator, language: tevm.Language, sources: []
         try s.project.?.fileSettings(a, supplied)
     else
         supplied;
+    if (language == .solidity and s.project != null and s.project.?.layout != .synthetic and compiler.options.base_path != null)
+        return try s.project.?.compileResolved(a, compiler, sources, supplied, settings);
     var result = (try compiler.compileWithMemo(language, sources, settings, token)) orelse return null;
     const project = s.project orelse return result;
     if (language != .solidity or project.layout == .synthetic or compiler.options.base_path != null) return result;
@@ -222,7 +224,7 @@ fn compileInputs(s: *Session, a: Allocator, language: tevm.Language, sources: []
         const options = try project.resolverOptions(a, compiler.options);
         var resolver = tevm.Compiler(.{}).init(gpa, compiler.io, options);
         defer resolver.deinit();
-        return try resolver.compileSources(language, sources, settings);
+        return try project.compileResolved(a, &resolver, sources, supplied, settings);
     }
     return result;
 }
@@ -238,7 +240,7 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
             return "null";
         },
         .hex => return encode(a, try (try tevm.Bytecode.fromHex(a, req.target)).toHex(a)),
-        .defaults => return encode(a, .{ .version = s.init_options.version, .settings = (s.project orelse return error.MissingProject).settings, .standard = s.project.?.hardhat_settings }),
+        .defaults => return encode(a, .{ .version = s.init_options.version, .settings = (s.project orelse return error.MissingProject).settings, .standard = s.project.?.hardhat_settings, .libraries = s.project.?.paths.libraries }),
         .paths => return encode(a, (s.project orelse return error.MissingProject).paths),
         .compile, .files, .project, .contract => {
             const project = s.project;

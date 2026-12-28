@@ -144,7 +144,12 @@ pub const Contract = struct {
         if (field(code, "linkReferences")) |links| {
             if (links == .object and links.object.count() != 0) return null;
         }
-        if (std.mem.find(u8, object.string, "__$") != null) return null;
+        // Both the legacy named placeholder and modern hash form occupy
+        // one address (40 characters), with two underscores on each end.
+        if (std.mem.find(u8, object.string, "__")) |i| {
+            const tail = object.string[i..];
+            if (tail.len >= 40 and std.mem.eql(u8, tail[38..40], "__")) return null;
+        }
         return try Bytecode.fromHex(allocator, object.string);
     }
 };
@@ -298,4 +303,16 @@ test "fuzz compiler responses and decoded contract projections" {
             }
         }
     }.run, .{ .corpus = &.{ example, "{\"sources\":{}}", "{\"errors\":[{\"severity\":\"error\",\"message\":\"bad\"}]}" } });
+}
+
+test "named library placeholders preserve sparse artifacts without link references" {
+    const t = std.testing;
+    var out = try parse(t.allocator,
+        \\{"contracts":{"A.sol":{"A":{"abi":[],"evm":{"bytecode":{"object":"60__L.sol:L_______________________________00"},"deployedBytecode":{"object":"00__L.sol:L_______________________________","linkReferences":{}}}}}}}
+    );
+    defer out.deinit();
+    const c = out.contract("A.sol", "A").?;
+    try t.expect(c.abi != null);
+    try t.expect(c.creation_bytecode == null and c.deployed_bytecode == null);
+    try t.expectError(error.InvalidCharacter, Bytecode.fromHex(t.allocator, "__L.sol:L_______________________________"));
 }

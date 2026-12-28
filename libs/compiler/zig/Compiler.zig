@@ -87,7 +87,13 @@ pub fn Compiler(comptime config: Config) type {
             const language = try Input.Language.fromPath(paths[0]);
             var scratch: std.heap.ArenaAllocator = .init(self.allocator);
             defer scratch.deinit();
-            const a = scratch.allocator();
+            const sources = try self.readFiles(scratch.allocator(), dir, paths, language);
+            return self.compileSources(language, sources, settings);
+        }
+
+        /// Load an input snapshot for one or more compilation passes. All
+        /// source buffers belong to the caller's arena. Paths are borrowed.
+        pub fn readFiles(self: *Self, a: Allocator, dir: Io.Dir, paths: []const String, language: Input.Language) ![]const Input.Source {
             const sources = try a.alloc(Input.Source, paths.len);
             var remaining: usize = config.max_input_bytes;
             for (paths, sources) |path, *source| {
@@ -96,7 +102,7 @@ pub fn Compiler(comptime config: Config) type {
                 remaining -= contents.len;
                 source.* = .{ .path = path, .content = contents };
             }
-            return self.compileSources(language, sources, settings);
+            return sources;
         }
 
         pub fn compileSources(self: *Self, language: Input.Language, sources: []const Input.Source, settings: Input.Settings) !Output {

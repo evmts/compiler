@@ -1262,18 +1262,22 @@ test('absolute library addresses and output selection survive linked imports and
 		writeFileSync(library, 'library L { function f() external pure returns(uint){return 1;} }')
 		const address = '56'.repeat(20)
 		const c = foundry ? Compiler.fromFoundryRoot(root) : Compiler.fromHardhatRoot(root)
-		const opts = { solcSettings: { libraries: { [library]: { L: '0x' + address } } } }
-		for (const out of [
-			c.compileProject(opts),
-			c.compileContract('A', opts),
-			c.compileFiles([file], opts),
-			c.compileSource(source, opts),
-		]) {
-			assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
-			assert.ok((out.artifacts[file] ?? out.artifact).contracts.A.creationBytecode.hex.includes(address))
+		for (const key of [library, realpathSync(library)]) {
+			const opts = { solcSettings: { libraries: { [key]: { L: '0x' + address } } } }
+			const mapped = c.compileSources({ 'virtual/A.sol': source }, opts)
+			assert.ok(mapped.artifacts['virtual/A.sol'].contracts.A.creationBytecode.hex.includes(address))
+			for (const out of [
+				c.compileProject(opts),
+				c.compileContract('A', opts),
+				c.compileFiles([file], opts),
+				c.compileSource(source, opts),
+			]) {
+				assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+				assert.ok((out.artifacts[file] ?? out.artifact).contracts.A.creationBytecode.hex.includes(address))
+			}
+			const only = c.compileProject({ solcSettings: { outputSelection: { [key]: { L: ['abi'] } } } })
+			assert.ok(only.artifacts[library].contracts.L.abi)
 		}
-		const only = c.compileProject({ solcSettings: { outputSelection: { [library]: { L: ['abi'] } } } })
-		assert.ok(only.artifacts[library].contracts.L.abi)
 	}
 })
 
@@ -1461,4 +1465,148 @@ test('an exact allowed import admits only the configured dependency', { skip: pr
 	const c = Compiler.fromFoundryRoot(root, { allowPaths: [dep] })
 	assert.ok(c.compileContract('Dep').artifact.contracts.Dep)
 	assert.throws(() => c.compileContract('Other'), /No contract found/)
+})
+
+test('legacy library placeholders preserve compiler artifacts and manual bytecode stays strict', () => {
+	const { Contract } = require('..')
+	const object = '60' + '__L.sol:L'.padEnd(40, '_') + '00'
+	const c = Contract.fromSolcContractOutput('A', {
+		abi: [],
+		evm: { bytecode: { object, linkReferences: {} }, deployedBytecode: { object } },
+	})
+	assert.deepEqual(c.abi, [])
+	assert.ok(!c.creationBytecode && !c.deployedBytecode)
+	assert.throws(() => c.withCreationBytecode(object))
+	assert.throws(() => Contract.fromSolcContractOutput('A', { abi: [], evm: { bytecode: { object: '00__no__' } } }))
+})
+
+test('incomplete Hardhat build info and local Foundry executables do not prevent a trusted rebuild', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'contracts'))
+	writeFileSync(join(root, 'contracts/A.sol'), 'contract A {}')
+	mkdirSync(join(root, 'artifacts/build-info'), { recursive: true })
+	const info = join(root, 'artifacts/build-info/aborted.json')
+	for (const raw of ['{"solcVersion":"invalid"}', '{"input":{"settings":{"optimizer":"bad"}}}', '{']) {
+		writeFileSync(info, raw)
+		assert.ok(Compiler.fromHardhatRoot(root, { solcVersion: '0.8.30' }).compileProject().artifact.contracts.A)
+	}
+	writeFileSync(join(root, 'solc-custom'), 'must never be run')
+	writeFileSync(join(root, 'foundry.toml'), '[profile.default]\nsolc="solc-custom"\n')
+	for (const c of [
+		Compiler.fromHardhatRoot(root, { solcVersion: '0.8.30' }),
+		Compiler.fromFoundryRoot(root, { solcVersion: '0.8.30' }),
+	]) {
+		assert.ok(c.compileContract('A').artifact.contracts.A.creationBytecode)
+	}
+})
+
+test('absolute import names and in-memory sources retain their exact settings', (t) => {
+	const root = workspace(t),
+		file = join(root, 'src/A.sol'),
+		library = join(root, 'vendor/L.sol')
+	mkdirSync(join(root, 'src'))
+	mkdirSync(join(root, 'vendor'))
+	const source = 'import "pkg/L.sol"; contract A { function f() external pure returns(uint){return L.f();}}'
+	const lib = 'library L { function f() external pure returns(uint){return 1;} }'
+	writeFileSync(file, source)
+	writeFileSync(library, lib)
+	const address = '43'.repeat(20)
+	const opts = {
+		solcSettings: {
+			remappings: ['pkg/=' + join(root, 'vendor').replaceAll('\\', '/') + '/'],
+			libraries: { [library]: { L: '0x' + address } },
+		},
+	}
+	const c = Compiler.fromFoundryRoot(root)
+	for (const out of [
+		c.compileProject(opts),
+		c.compileContract('A', opts),
+		c.compileFiles([file], opts),
+		c.compileSources({ [file]: source, [library]: lib }, opts),
+		c.compileSources({ [file]: source }, opts),
+	]) {
+		assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.diagnostics))
+		assert.ok(
+			out.artifacts[file]?.contracts.A.creationBytecode?.hex.includes(address),
+			JSON.stringify(Object.keys(out.artifacts)),
+		)
+	}
+})
+
+test('Vyper import roots follow project libraries and include per-call overrides', (t) => {
+	for (const foundry of [true, false]) {
+		const root = workspace(t),
+			src = join(root, foundry ? 'src' : 'contracts'),
+			libs = join(root, foundry ? 'lib' : 'node_modules')
+		mkdirSync(src)
+		mkdirSync(join(libs, 'pkg'), { recursive: true })
+		const file = join(src, 'Token.vy'),
+			dep = join(libs, 'pkg', foundry ? 'calc.vy' : 'calc.vyi')
+		writeFileSync(
+			dep,
+			foundry
+				? '@internal\n@pure\ndef value() -> uint256:\n    return 7\n'
+				: '@external\n@view\ndef get() -> uint256: ...\n',
+		)
+		writeFileSync(
+			file,
+			'from pkg import calc\n' +
+				(foundry
+					? '@external\n@pure\ndef f() -> uint256:\n    return calc.value()\n'
+					: '@external\n@view\ndef f(a: address) -> uint256:\n    return staticcall calc(a).get()\n'),
+		)
+		const c = foundry ? Compiler.fromFoundryRoot(root) : Compiler.fromHardhatRoot(root)
+		const files = [file, dep]
+		assert.ok(c.compileFiles(files, { libraryPaths: [] }).hasCompilerErrors())
+		for (const options of [{}, { libraryPaths: [], vyperSettings: { searchPaths: [libs] } }]) {
+			const out = c.compileFiles(files, options)
+			assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.diagnostics))
+			assert.ok(out.artifacts[file].contracts.Token.creationBytecode)
+		}
+	}
+})
+
+test('absolute import retries follow transitive dependencies within the allowed files', {
+	skip: process.platform === 'win32',
+}, (t) => {
+	const base = workspace(t),
+		root = join(base, 'app'),
+		one = join(base, 'One.sol'),
+		two = join(base, 'Two.sol')
+	mkdirSync(join(root, 'src'), { recursive: true })
+	writeFileSync(join(root, 'src/Entry.sol'), 'import "' + one + '"; contract Entry is One {}')
+	writeFileSync(one, 'import "' + two + '"; contract One is Two {}')
+	writeFileSync(two, 'contract Two {}')
+	const c = Compiler.fromFoundryRoot(root, { allowPaths: [one] })
+	const denied = c.compileProject()
+	assert.ok(denied.hasCompilerErrors())
+	assert.ok(denied.errors.some((d) => d.message.includes(two)))
+	assert.ok(
+		c.compileProject({ allowPaths: [one, two] }).artifacts[join(root, 'src/Entry.sol')].contracts.Entry
+			.creationBytecode,
+	)
+	assert.ok(c.compileProject().hasCompilerErrors())
+})
+
+test('direct Foundry compilations include metadata unless the output selection replaces it', (t) => {
+	const root = workspace(t),
+		file = join(root, 'src/Meta.sol'),
+		source = 'contract Meta {}'
+	mkdirSync(join(root, 'src'))
+	writeFileSync(file, source)
+	const c = Compiler.fromFoundryRoot(root)
+	for (const out of [c.compileSource(source), c.compileSources({ 'Meta.sol': source }), c.compileFiles([file])]) {
+		const raw = out.artifact.contracts.Meta.metadata
+		const metadata = typeof raw === 'string' ? JSON.parse(raw) : raw
+		assert.equal(metadata.language, 'Solidity')
+		assert.deepEqual(Object.values(metadata.settings.compilationTarget), ['Meta'])
+	}
+	for (const out of [
+		c.compileContract('Meta'),
+		c.compileProject(),
+		c.compileSource(source, { solcSettings: { outputSelection: { '*': { '*': ['abi'] } } } }),
+	]) {
+		assert.equal(out.artifact.contracts.Meta.metadata, null)
+	}
+	assert.ok(c.compileSource(source, { solcSettings: { stopAfter: 'parsing' } }).artifact.ast)
 })

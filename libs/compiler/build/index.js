@@ -190,13 +190,30 @@ function normalizeSettings(extra) {
 	}
 }
 
-function settings(opts, language, requireAst = false) {
+function settings(opts, language, requireAst = false, withMetadata = false) {
 	if (language === 'vyper') {
 		if (!opts.vyperSettings && !opts.includePaths && !opts.libraryPaths) return {}
 		const { path, searchPaths, ...options } = opts.vyperSettings ?? {}
 		if (options.evmVersion != null) options.evmVersion = canonicalEnum(options.evmVersion, forks)
 		const paths = [...(searchPaths ?? []), ...(opts.includePaths ?? []), ...(opts.libraryPaths ?? [])]
-		if (paths.length) options.search_paths = paths.map((dir) => resolve(opts.root ?? '.', dir))
+		if (paths.length) {
+			// compileFiles supplies canonical unit names. Vyper resolves
+			// package imports against the corresponding canonical roots.
+			const { realpathSync } = require('node:fs')
+			options.search_paths = [
+				...new Set(
+					paths.map((dir) => {
+						const absolute = resolve(opts.root ?? '.', dir)
+						try {
+							return realpathSync(absolute)
+						} catch (error) {
+							if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return absolute
+							throw error
+						}
+					}),
+				),
+			]
+		}
 		options.outputSelection ??= {
 			'*': ['abi', 'evm.bytecode.object', 'evm.deployedBytecode.object', 'evm.methodIdentifiers', 'ast'],
 		}
@@ -206,7 +223,7 @@ function settings(opts, language, requireAst = false) {
 	// The oracle defaults to Prague, capped by the selected solc release
 	// in Compatibility.zig. AST helpers leave the target to solc.
 	const evmVersion = canonicalEnum(fork ?? (requireAst ? undefined : 'prague'), forks)
-	if (!Object.keys(extra).length && !optimizer?.details) {
+	if (!withMetadata && !Object.keys(extra).length && !optimizer?.details) {
 		return { via_ir: viaIr, evm_version: evmVersion, optimizer, remappings }
 	}
 	normalizeSettings(extra)
@@ -234,6 +251,7 @@ function settings(opts, language, requireAst = false) {
 					'evm.deployedBytecode.linkReferences',
 					'evm.deployedBytecode.immutableReferences',
 					'evm.methodIdentifiers',
+					...(withMetadata ? ['metadata'] : []),
 				],
 			},
 		}
@@ -349,7 +367,8 @@ class Compiler {
 				? open(options, this.#project, opts.solcVersion != null)
 				: this.#session
 		if (this.#project.layout !== 'synthetic') {
-			const { settings: profile, standard } = call(session, { op: 'defaults' })
+			const { settings: profile, standard, libraries } = call(session, { op: 'defaults' })
+			options.libraryPaths ??= libraries
 			const { viaIR, ...rest } = standard ?? {}
 			const defaults = present({
 				...rest,
@@ -376,7 +395,14 @@ class Compiler {
 			...req,
 			// A serialized AST always needs Solidity settings, even if ordinary
 			// files in the request were explicitly assigned to Vyper.
-			settings: settings(options, req.op === 'files' ? 'solidity' : language),
+			// Foundry exposes metadata on direct compilations. Project
+			// builds return compact artifacts by default.
+			settings: settings(
+				options,
+				req.op === 'files' ? 'solidity' : language,
+				false,
+				!projectBuild && this.#project.layout === 'foundry',
+			),
 			vyper_settings: req.op === 'files' ? settings(options, 'vyper') : undefined,
 			no_artifacts: options.noArtifacts,
 			build_info: options.buildInfoEnabled,
@@ -595,7 +621,7 @@ function bytecode(value) {
 }
 
 function linked(code) {
-	if (!code || Object.keys(code.linkReferences ?? {}).length || code.object?.includes('__$')) return
+	if (!code || Object.keys(code.linkReferences ?? {}).length || /__.{36}__/s.test(code.object)) return
 	return bytecode(code.object)
 }
 

@@ -691,7 +691,7 @@
       modelChecker?: ModelCheckerSettings | undefined
       /** Metadata configuration; defaults to Solc's auto-generated metadata when unset. */
       metadata?: SettingsMetadata | undefined
-      /** Output selection override; defaults to Foundry's rich output map (ABI + bytecode + metadata). */
+      /** Replaces the default AST, ABI and bytecode selections. Direct Foundry compilations also include metadata by default. */
       outputSelection?: import('./solc-settings').OutputSelection | undefined
       /**
        * Target EVM version for the compilation (e.g. `"paris"`). Defaults to the latest supported
