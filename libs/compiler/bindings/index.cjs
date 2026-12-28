@@ -1130,7 +1130,7 @@ class CompileOutput {
 		const sourcePathFor = (path) => {
 			if (virtual && path === response.virtualKey) return virtual
 			if (response.projectPaths) return projectSource(response.projectPaths, path, opts.slashPaths)
-			return opts.listed ? displayPath(path, opts.slashPaths) : path
+			return opts.listed ? displayPath(decodeDrives(path), opts.slashPaths) : path
 		}
 		// Preserve byte offsets and solc's original message, but expose one
 		// consistent identity for artifact keys and diagnostic locations.

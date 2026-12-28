@@ -609,6 +609,14 @@ fn remapImport(a: Allocator, parent: String, logical: String, mappings: []const 
     return logical;
 }
 
+// User rules have encoded drive prefixes. Interpret a literal drive path in
+// that same coordinate system.
+fn encodeImport(a: Allocator, node: std.json.Value, parent: String, name: String, mappings: []const String) !String {
+    if (path.sep == '/' or !drivePath(name)) return name;
+    const encoded = try windowsUnit(a, name);
+    return if (std.mem.eql(u8, name, tree.text(node, "file"))) remapImport(a, parent, encoded, mappings) else encoded;
+}
+
 test "legacy parse-only imports use the importing unit, context and longest prefix" {
     const t = std.testing;
     var arena = std.heap.ArenaAllocator.init(t.allocator);
@@ -634,7 +642,7 @@ const ImportGraph = struct {
         var children: std.ArrayList(String) = .empty;
         for ((try tree.list(unit, "nodes")).items) |node| {
             if (!tree.is(node, "ImportDirective")) continue;
-            const key = try importName(a, node, parent, mappings);
+            const key = try encodeImport(a, node, parent, try importName(a, node, parent, mappings), mappings);
             if (key.len == 0) continue;
             const slot = try self.edges.getOrPut(a, key);
             if (!slot.found_existing) {
@@ -1319,13 +1327,7 @@ fn resolveImportEdges(self: Project, a: Allocator, compiler: anytype, sources: [
                 if (!tree.is(node, "ImportDirective")) continue;
                 const name = try importName(tmp, node, source.path, rules);
                 if (name.len == 0 or std.mem.findScalar(u8, name, 0) != null) continue;
-                var resolved = name;
-                if (path.sep != '/' and drivePath(name)) {
-                    // User rules have encoded drive prefixes. Interpret a
-                    // literal drive path in that same coordinate system.
-                    const encoded = try windowsUnit(tmp, name);
-                    resolved = if (std.mem.eql(u8, name, tree.text(node, "file"))) try remapImport(tmp, source.path, encoded, rules) else encoded;
-                }
+                var resolved = try encodeImport(tmp, node, source.path, name, rules);
                 if (!absolute_graph and path.isAbsolute(resolved)) {
                     const unit_name = try self.sourceName(tmp, resolved);
                     if (seen.get(unit_name) orelse false) resolved = unit_name;
@@ -1648,6 +1650,13 @@ fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const
     var remaining: usize = @TypeOf(compiler.*).max_input_bytes;
     var search: []const String = undefined;
     var allowed: []const String = undefined;
+    // Builds without a project layout keep plain drive names, so a drive
+    // literal already names its unit. Every other disk graph encodes it.
+    const encoded = path.sep != '/' and kind == .files and for (initial) |src| {
+        if (drivePath(src.path)) break false;
+    } else true;
+    var aliased: std.StringHashMapUnmanaged(usize) = .empty;
+    var pass: usize = 0;
     {
         errdefer result.deinit();
         search = try std.mem.concat(a, String, &.{ &.{self.paths.root}, compiler.options.include_paths });
@@ -1658,7 +1667,7 @@ fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const
             remaining -|= src.content.len;
         }
     }
-    while (true) {
+    while (true) : (pass += 1) {
         const before = sources.items.len;
         var alias_needed = false;
         {
@@ -1666,6 +1675,27 @@ fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const
             for (result.diagnostics) |d| {
                 const key = recoverableImport(d) orelse continue;
                 if (seen.contains(key)) continue;
+                if (encoded and drivePath(key)) {
+                    // Remappings and other importers use the encoded name.
+                    // Supply the plain one only if an alias has no effect.
+                    const slot = try aliased.getOrPut(a, key);
+                    if (!slot.found_existing) {
+                        slot.key_ptr.* = try a.dupe(u8, key);
+                        slot.value_ptr.* = pass;
+                    }
+                    if (slot.value_ptr.* == pass) {
+                        alias_needed = true;
+                        // Without a parsing mode, only supplied text can be
+                        // searched for the literal.
+                        const parent = if (d.source_location) |loc| tree.text(loc, "file") else "";
+                        if (!canParse(compiler.options) and parent.len != 0 and !seen.contains(parent)) {
+                            const importer = try a.dupe(u8, parent);
+                            try seen.put(a, importer, {});
+                            if (try self.dependency(a, search, allowed, importer, &remaining)) |dep| try sources.append(a, dep.source);
+                        }
+                        continue;
+                    }
+                }
                 const owned = try a.dupe(u8, key);
                 try seen.put(a, owned, {});
                 if (kind == .files and path.isAbsolute(owned)) {
@@ -1678,7 +1708,7 @@ fn compileGraph(self: Project, a: Allocator, compiler: anytype, initial: []const
                 const dep = try self.dependency(a, search, allowed, owned, &remaining) orelse continue;
                 try sources.append(a, dep.source);
                 // solc can load a drive literal itself under a second name.
-                if (kind == .files and path.sep != '/' and importsDrive(dep.source.content)) alias_needed = true;
+                if (encoded and importsDrive(dep.source.content)) alias_needed = true;
             }
             // An unscoped prefix rule for T.sol could redirect T.solExtra.sol.
             // Discover every import in the same context before adding aliases.

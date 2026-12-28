@@ -3106,6 +3106,87 @@ test('Windows drive imports in callback dependencies keep one identity', {
 	}
 })
 
+test('Windows drive imports first seen in callback dependencies follow configured rules', {
+	skip: process.platform !== 'win32',
+}, (t) => {
+	const dir = workspace(t),
+		root = join(dir, 'app'),
+		deps = join(dir, 'deps'),
+		a = join(root, 'contracts', 'A.sol'),
+		shared = join(root, 'contracts', 'Shared.sol'),
+		literal = (...parts) => join(dir, ...parts).replaceAll('\\', '/')
+	for (const path of [join(root, 'contracts'), join(root, 'lib', 'pkg'), deps]) mkdirSync(path, { recursive: true })
+	// No supplied source has a drive import. Only solc's callback finds them.
+	writeFileSync(
+		a,
+		'import "lib/Dep.sol"; import "lib/Take.sol"; contract A is Dep, Take { function run(Base b) external pure { take(b); } }',
+	)
+	writeFileSync(shared, 'contract Base {}')
+	writeFileSync(join(root, 'lib', 'pkg', 'Base.sol'), 'contract Base {}')
+	writeFileSync(join(root, 'lib', 'Dep.sol'), 'import "' + literal('deps', 'Ext.sol') + '"; contract Dep is Ext {}')
+	writeFileSync(join(deps, 'Base.sol'), 'contract Base {}')
+	for (const solcVersion of ['0.7.2', '0.8.30'].filter((v) => Compiler.isSolcVersionInstalled(v))) {
+		for (const [name, target, remappings] of [
+			['pkg/Base.sol', 'lib/pkg/Base.sol', [deps + '\\:pkg/=lib/pkg/']],
+			[literal('deps', 'Base.sol'), literal('deps', 'Base.sol'), []],
+			[literal('app', 'contracts', 'Shared.sol'), 'contracts/Shared.sol', []],
+		]) {
+			writeFileSync(join(deps, 'Ext.sol'), 'import "' + name + '"; contract Ext is Base {}')
+			writeFileSync(
+				join(root, 'lib', 'Take.sol'),
+				'import "' + target + '"; contract Take { function take(Base) internal pure {} }',
+			)
+			const options = { solcVersion, slashPaths: false, allowPaths: [deps], remappings, cacheEnabled: false }
+			const compiler = Compiler.fromHardhatRoot(root, options)
+			for (const [label, compile] of [
+				['project', () => compiler.compileProject()],
+				['contract', () => compiler.compileContract('A')],
+				['files', () => compiler.compileFiles([a, shared])],
+				['dependency', () => compiler.compileContract('Ext')],
+			]) {
+				const out = compile(),
+					context = [solcVersion, name, label, JSON.stringify(out.errors)].join(' ')
+				assert.equal(out.hasCompilerErrors(), false, context)
+				assert.doesNotMatch(JSON.stringify(out.artifactsJson), /@drive/, context)
+				if (label === 'dependency') assert.ok(out.artifacts[join(deps, 'Ext.sol')].contracts.Ext, context)
+				else assert.equal(out.artifacts[a].contracts.A.abi[0].name, 'run', context)
+			}
+		}
+	}
+})
+
+test('Windows builds without a project layout keep plain drive names', {
+	skip: process.platform !== 'win32',
+}, (t) => {
+	const dir = workspace(t),
+		[a, b, c] = ['A.sol', 'deps/B.sol', 'deps/C.sol'].map((name) => join(dir, ...name.split('/'))),
+		literal = (file) => file.replaceAll('\\', '/')
+	mkdirSync(join(dir, 'deps'))
+	writeFileSync(
+		a,
+		'import "' +
+			literal(b) +
+			'"; import "./deps/C.sol"; contract A is B { function run(C c) external pure { take(c); } }',
+	)
+	writeFileSync(b, 'import "' + literal(c) + '"; contract B { function take(C) internal pure {} }')
+	writeFileSync(c, 'contract C {}')
+	const paths = [join(dir, 'deps')]
+	for (const solcVersion of ['0.7.2', '0.8.30'].filter((v) => Compiler.isSolcVersionInstalled(v))) {
+		for (const search of [{}, { allowPaths: paths }, { includePaths: paths }, { libraryPaths: paths }]) {
+			const compiler = new Compiler({ solcVersion, slashPaths: false, cacheEnabled: false, ...search })
+			// solc only loads the other files from an allowed directory.
+			for (const files of search.allowPaths || search.includePaths || search.libraryPaths
+				? [[a], [a, b, c]]
+				: [[a, b, c]]) {
+				const out = compiler.compileFiles(files),
+					context = [solcVersion, JSON.stringify(search), files.length, JSON.stringify(out.errors)].join(' ')
+				assert.equal(out.hasCompilerErrors(), false, context)
+				assert.deepEqual(Object.keys(out.artifacts).sort(), [a, b, c].sort(), context)
+			}
+		}
+	}
+})
+
 test('parsed imports publish file paths when solc omits the imported units', (t) => {
 	const dir = workspace(t),
 		root = join(dir, 'app'),

@@ -320,7 +320,10 @@ to apply to the corresponding local units. On Windows, the disk resolver
 encodes a drive prefix such as `C:/` as `/@drive/C/` in absolute standard
 JSON units and remapping rules. This keeps the drive colon distinct from
 solc's context delimiter. File operations and the Node artifact paths
-use the original drive. Set `slashPaths: false` for Windows separators.
+use the original drive. From solc 0.6.9, the same rules apply to files that
+solc first requests during a build. Without a project layout, `compileFiles` sends plain drive
+names. solc then splits a remapping at its first colon, so only the target of
+a remapping can name a drive. Set `slashPaths: false` for Windows separators.
 Raw output always uses file paths for contract and source keys. As with
 Foundry 0.19.5, `compileFiles` also uses them for link references, library
 placeholders, storage layouts and AST paths, whereas project builds keep the
