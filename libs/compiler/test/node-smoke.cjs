@@ -830,6 +830,9 @@ test('compiler and AST normalize recognized nested enum spellings without changi
 	const source = 'contract A { function f() public pure { require(false, "reason"); } }'
 	for (const solcSettings of [
 		{ evmVersion: 'Paris' },
+		{ evmVersion: 'Homestead' },
+		{ evmVersion: 'TangerineWhistle' },
+		{ evmVersion: 'spuriousdragon' },
 		{
 			evmVersion: 'LoNdon',
 			debug: { revertStrings: 'Strip' },
@@ -992,5 +995,252 @@ test('inline project imports use the same search paths and observe changes', (t)
 		writeFileSync(file, 'contract Changed {}')
 		assert.ok(build().hasCompilerErrors())
 		assert.ok(c.compileSource(source).hasCompilerErrors())
+	}
+})
+
+test('selecting a contract retains source-only AST results on a cache hit', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'contracts'))
+	const path = join(root, 'contracts/A.sol')
+	writeFileSync(path, 'import "./B.sol"; contract A is B {}')
+	writeFileSync(join(root, 'contracts/B.sol'), 'contract B {}')
+	const c = Compiler.fromHardhatRoot(root)
+	for (const solcSettings of [{ outputSelection: { '*': { '': ['ast'] } } }, { stopAfter: 'parsing' }]) {
+		for (let i = 0; i < 2; i++) {
+			const out = c.compileContract('A', { solcSettings })
+			assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+			assert.equal(out.artifact.sourcePath, path)
+			assert.deepEqual(out.artifact.contracts, {})
+			assert.ok(out.artifact.ast)
+			assert.deepEqual(Object.keys(out.artifacts), [path])
+		}
+		assert.throws(() => c.compileContract('Absent', { solcSettings }), /No contract found/)
+	}
+})
+
+test('a broken dependency does not hide a valid contract in another import', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'contracts'))
+	mkdirSync(join(root, 'node_modules/dep'), { recursive: true })
+	for (const [name, source] of [
+		['Good', 'contract Good {}'],
+		['Broken', 'contract Broken {uint x = ;}'],
+	]) {
+		writeFileSync(join(root, 'contracts', name + '.sol'), 'import "dep/' + name + '.sol";')
+		writeFileSync(join(root, 'node_modules/dep', name + '.sol'), source)
+	}
+	const c = Compiler.fromHardhatRoot(root)
+	assert.ok(c.compileContract('Good').artifact.contracts.Good)
+	const broken = c.compileContract('Broken')
+	assert.ok(
+		broken.errors.some((e) => e.errorType === 'ParserError' && e.sourceLocation.file.endsWith('dep/Broken.sol')),
+	)
+})
+
+test('distinct import aliases for one physical declaration are not ambiguous', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'contracts'))
+	mkdirSync(join(root, 'node_modules/dep'), { recursive: true })
+	const path = join(root, 'node_modules/dep/A.sol')
+	writeFileSync(path, 'contract A {}')
+	writeFileSync(join(root, 'contracts/L.sol'), 'import "dep/A.sol";')
+	writeFileSync(join(root, 'contracts/R.sol'), 'import "node_modules/dep/A.sol";')
+	const c = Compiler.fromHardhatRoot(root)
+	assert.equal(c.compileContract('A').artifact.sourcePath, path)
+	const outputSelection = { [path]: { A: ['evm.bytecode.object'] } }
+	assert.ok(c.compileContract('A', { solcSettings: { outputSelection } }).artifact.contracts.A.creationBytecode.hex)
+	writeFileSync(join(root, 'contracts/Other.sol'), 'contract A {}')
+	assert.throws(() => c.compileContract('A'), /More than one contract/)
+})
+
+test('absolute source settings keep a symlinked source directory logical identity', {
+	skip: process.platform === 'win32',
+}, (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'real'))
+	require('node:fs').symlinkSync('real', join(root, 'src'), 'dir')
+	const file = join(root, 'src/A.sol')
+	writeFileSync(
+		file,
+		'library L {function f() external pure returns(uint){return 1;}} contract A {function g() external pure returns(uint){return L.f();}}',
+	)
+	const address = '56'.repeat(20)
+	const c = Compiler.fromFoundryRoot(root)
+	for (const name of [file, realpathSync(file)]) {
+		const solcSettings = {
+			libraries: { [name]: { L: '0x' + address } },
+			outputSelection: { [name]: { A: ['evm.bytecode.object'] } },
+		}
+		for (const out of [c.compileProject({ solcSettings }), c.compileContract('A', { solcSettings })]) {
+			assert.ok(out.artifacts[file].contracts.A.creationBytecode.hex.includes(address))
+		}
+	}
+})
+
+test('compileSource retains its primary artifact when a dependency is loaded', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'contracts'))
+	writeFileSync(join(root, 'contracts/A.sol'), 'contract A {}')
+	const c = Compiler.fromHardhatRoot(root)
+	const output = c.compileSource('import "contracts/A.sol"; contract B is A {}')
+	assert.equal(output.hasCompilerErrors(), false)
+	assert.ok(output.artifact.contracts.B)
+	assert.equal(Object.keys(output.artifacts).length, 2)
+	assert.ok(output.toJson().artifact.contracts.B)
+})
+
+test('address payability distinguishes internal selectors and shadow replacements', () => {
+	const ast = new Ast().fromSource(
+		'contract A { function f(address) internal {} function g(address x) external {f(x);} }',
+	)
+	ast.injectShadow('function f(address payable) internal {}', { resolveConflictStrategy: 'replace' }).validate()
+	ast.injectShadowAtEdges('f(address payable)', { before: 'require(true);' }).validate()
+	const methods = ast
+		.sourceUnit()
+		.nodes.find((x) => x.name === 'A')
+		.nodes.filter((x) => x.name === 'f')
+	assert.deepEqual(
+		methods.map((m) => m.body.statements.length),
+		[0, 1],
+	)
+})
+
+test('a writable hit publishes memory-only output to the disk cache', (t) => {
+	const root = workspace(t)
+	const file = join(root, 'A.sol')
+	writeFileSync(file, 'contract A {}')
+	const c = Compiler.fromRoot(root)
+	assert.ok(c.compileProject({ noArtifacts: true }).artifactsJson.contracts[file])
+	assert.deepEqual(readdirSync(root), ['A.sol'])
+	const obstacle = join(root, '.tevm')
+	writeFileSync(obstacle, 'blocked')
+	assert.throws(() => c.compileProject(), /NotDir|FileNotFound|PathAlreadyExists|AccessDenied|not a directory/i)
+	rmSync(obstacle)
+	assert.ok(c.compileProject().artifacts[file].contracts.A)
+	assert.deepEqual(Compiler.fromRoot(root).compileProject().artifactsJson.contracts, {})
+})
+
+test('blank output names request defaults and invalid AST overrides preserve the target', () => {
+	const c = new Compiler({ cacheEnabled: false })
+	const output = c.compileSource('contract A {}', { solcSettings: { outputSelection: { '*': { '*': ['  ', '\t'] } } } })
+	assert.ok(output.artifact.contracts.A.creationBytecode)
+	const ast = new Ast().fromSource('contract A {}')
+	const prior = ast.sourceUnit()
+	assert.throws(() => ast.fromSource('contract B {}', { solcSettings: 42 }), /solcSettings override/)
+	assert.deepEqual(ast.sourceUnit(), prior)
+})
+
+test('an absolute library address resolves a bare Hardhat import', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'contracts'))
+	mkdirSync(join(root, 'node_modules/dep'), { recursive: true })
+	const file = join(root, 'contracts/A.sol')
+	const library = join(root, 'node_modules/dep/L.sol')
+	writeFileSync(file, 'import "dep/L.sol"; contract A { function f() external pure returns(uint){ return L.f(); }}')
+	writeFileSync(library, 'library L { function f() external pure returns(uint){return 1;} }')
+	const address = '67'.repeat(20)
+	const c = Compiler.fromHardhatRoot(root, { solcSettings: { libraries: { [library]: { L: '0x' + address } } } })
+	for (const out of [c.compileProject(), c.compileContract('A'), c.compileFiles([file])])
+		assert.ok(out.artifacts[file].contracts.A.creationBytecode.hex.includes(address))
+})
+
+test('Foundry defaults detect existing project directories and respect explicit fields', (t) => {
+	const root = workspace(t)
+	for (const dir of ['contracts', 'artifacts', 'node_modules/dep']) mkdirSync(join(root, dir), { recursive: true })
+	writeFileSync(join(root, 'contracts/A.sol'), 'import "dep/B.sol";contract A is B {}')
+	writeFileSync(join(root, 'node_modules/dep/B.sol'), 'contract B {}')
+	const toml = join(root, 'foundry.toml')
+	writeFileSync(toml, '[profile.default]\n')
+	const c = Compiler.fromFoundryRoot(root)
+	const paths = c.getPaths()
+	assert.equal(paths.sources, join(root, 'contracts'))
+	assert.equal(paths.artifacts, join(root, 'artifacts'))
+	assert.deepEqual(paths.libraries, [join(root, 'node_modules')])
+	assert.ok(c.compileContract('A').artifact.contracts.A)
+	writeFileSync(toml, '[profile.default]\nsrc="src"\nout="out"\nlibs=["lib"]\n')
+	const explicit = Compiler.fromFoundryRoot(root).getPaths()
+	assert.equal(explicit.sources, join(root, 'src'))
+	assert.equal(explicit.artifacts, join(root, 'out'))
+	assert.deepEqual(explicit.libraries, [join(root, 'lib')])
+	mkdirSync(join(root, 'src'))
+	mkdirSync(join(root, 'out'))
+	mkdirSync(join(root, 'lib'))
+	writeFileSync(toml, '[profile.default]\n')
+	const both = Compiler.fromFoundryRoot(root).getPaths()
+	assert.equal(both.sources, join(root, 'src'))
+	assert.equal(both.artifacts, join(root, 'out'))
+	assert.deepEqual(both.libraries, [join(root, 'lib'), join(root, 'node_modules')])
+})
+
+test('Foundry discovers linked source files, directories and library roots without cycles', {
+	skip: process.platform === 'win32',
+}, (t) => {
+	const root = workspace(t)
+	const { symlinkSync } = require('node:fs')
+	for (const dir of ['src', 'lib', 'packages/shared', 'packages/pkg/src'])
+		mkdirSync(join(root, dir), { recursive: true })
+	writeFileSync(join(root, 'src/A.sol'), 'import "pkg/L.sol"; contract A is L {}')
+	writeFileSync(join(root, 'packages/shared/Shared.sol'), 'contract Shared {}')
+	writeFileSync(join(root, 'packages/File.sol'), 'contract File {}')
+	writeFileSync(join(root, 'packages/pkg/src/L.sol'), 'contract L {}')
+	symlinkSync('../packages/pkg', join(root, 'lib/pkg'), 'dir')
+	symlinkSync('../packages/shared', join(root, 'src/shared'), 'dir')
+	symlinkSync('../packages/File.sol', join(root, 'src/File.sol'))
+	symlinkSync('../../src', join(root, 'packages/shared/back'), 'dir')
+	symlinkSync('missing.sol', join(root, 'src/dangling.sol'))
+	const c = Compiler.fromFoundryRoot(root)
+	const out = c.compileProject()
+	assert.equal(out.hasCompilerErrors(), false, JSON.stringify(out.errors))
+	assert.ok(out.artifacts[join(root, 'src/shared/Shared.sol')].contracts.Shared)
+	for (const name of ['A', 'Shared', 'File']) assert.ok(c.compileContract(name).artifact.contracts[name])
+	const ignored = Compiler.fromFoundryRoot(root, { ignoredPaths: [join(root, 'packages/shared')] })
+	assert.throws(() => ignored.compileContract('Shared'), /No contract found/)
+})
+
+test('empty project inventories succeed without publishing a fictitious build', (t) => {
+	const root = workspace(t)
+	mkdirSync(join(root, 'contracts'))
+	writeFileSync(join(root, 'contracts/A.sol'), 'contract A {}')
+	writeFileSync(join(root, 'foundry.toml'), '[profile.default]\nsrc="src"\n')
+	const c = Compiler.fromFoundryRoot(root, { buildInfoEnabled: true })
+	const out = c.compileProject()
+	assert.equal(out.hasCompilerErrors(), false)
+	assert.deepEqual(out.artifacts, {})
+	assert.deepEqual(out.artifactsJson, { sources: {}, contracts: {}, errors: [] })
+	assert.equal(require('node:fs').existsSync(c.getPaths().buildInfos), false)
+	assert.throws(() => c.compileContract('A'), /No contract found/)
+	assert.throws(() => c.compileSources({}), /at least one source/)
+})
+
+test('Foundry allow_paths resolve symlinks for imported contract selection', {
+	skip: process.platform === 'win32',
+}, (t) => {
+	const parent = workspace(t)
+	const root = join(parent, 'app')
+	const dir = join(parent, 'deps')
+	const alias = join(parent, 'link')
+	mkdirSync(join(root, 'src'), { recursive: true })
+	mkdirSync(dir)
+	require('node:fs').symlinkSync(dir, alias, 'dir')
+	writeFileSync(
+		join(root, 'foundry.toml'),
+		'[profile.default]\nallow_paths=["../link"]\nremappings=["shared/=' + alias + '/"]\n',
+	)
+	writeFileSync(join(root, 'src/App.sol'), 'import "shared/Dep.sol"; contract App is Dep {}')
+	writeFileSync(join(dir, 'Dep.sol'), 'contract Dep {}')
+	const c = Compiler.fromFoundryRoot(root)
+	assert.ok(c.compileContract('Dep').artifact.contracts.Dep.creationBytecode)
+})
+
+test('AST compilation publishes the installed default version', () => {
+	const output = new Ast().fromSource('contract A {}').compile()
+	assert.equal(output.artifact.solcVersion, '0.8.30')
+})
+
+test('verboseDebug reaches solc as a recognized, unimplemented setting', () => {
+	const compiler = new Compiler({ cacheEnabled: false, solcVersion: '0.8.30' })
+	for (const revertStrings of ['verboseDebug', 'VerboseDebug', 'verbosedebug']) {
+		const output = compiler.compileSource('contract A {}', { solcSettings: { debug: { revertStrings } } })
+		assert.equal(output.errors[0].errorType, 'UnimplementedFeatureError')
 	}
 })

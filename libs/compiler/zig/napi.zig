@@ -273,7 +273,7 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
                     } else if (use_virtual) {
                         try workspace.writeVirtualArtifacts(gpa, compiler.io, sources[0].content, out);
                     }
-                    if (req.build_info and language != .vyper) {
+                    if (req.build_info and language != .vyper and out.input != null) {
                         try workspace.writeBuildInfo(gpa, compiler.io, s.init_options.version.?, out);
                     }
                 }
@@ -288,7 +288,7 @@ fn dispatch(s: *Session, a: Allocator, req: Request) !String {
                 .projectPaths = if (req.op == .project or req.op == .contract or (req.op == .files and language == .solidity and project != null and project.?.layout != .synthetic)) project.?.paths else null,
                 .language = @tagName(language),
                 .cacheHit = out.cache_hit,
-                .selected = if (req.op == .contract and out.contracts.len == 1) out.contracts[0].source_path else null,
+                .selected = out.selected_source,
             });
         },
         else => {},

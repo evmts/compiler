@@ -32,7 +32,9 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
 - Compiler borrows paths and the I/O environment. Each successful result has
   a separate heap-stable arena. Failed allocations clean up partially decoded
   diagnostics and contracts. A cache hit reparses the stored JSON so a caller
-  cannot mutate another result. Requests and responses have byte budgets.
+  cannot mutate another result. A memory-only hit is marked persisted only
+  after a successful disk write. The selected source name, when requested,
+  is copied into the output arena. Requests and responses have byte budgets.
   Release-specific normalization owns a temporary arena. Only the encoded
   standard JSON survives normalization and can be retained as a cache key.
   The budgets do not include decoded trees or subprocess memory.
@@ -53,7 +55,10 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
   arithmetic. Inputs and results must have unique IDs and depth at most 160.
   Treat sourceUnit views as read-only. Successful edits invalidate older views.
 - Project trusts its configuration, paths and compiler binaries. The walker
-  skips symlinks and generated directories. Filesystem import callbacks
+  checks link targets against the physical source root, project root and
+  allowed paths. A per-walk arena tracks visited link targets and prevents
+  recursive cycles. Use trusted project directories with stable links.
+  Filesystem import callbacks
   bypass memoization. The discovery pass for named contracts owns a separate
   output arena. Imported names are copied into the request arena before
   the next pass. The walk visits each logical unit once, restricts physical
@@ -129,19 +134,19 @@ reviewed digest with the file's SHA-256. Keep paths sorted. New modules require 
 - `libs/compiler/zig/Ast.zig` 86c8da73573450ee52c33cba6ecbd12975065d028cf8d8ca59dd68b4d4d036ac
 - `libs/compiler/zig/Bytecode.zig` c2d4a8d2ced03e03445cd8968f4d04d4c6571fd79ca273af70a946ade900cead
 - `libs/compiler/zig/Compatibility.zig` da773948b36c97f1c0603b7ec4ffc04f26a26314d9d4c55e23d42145e99d1848
-- `libs/compiler/zig/Compiler.zig` 369524b59ca7ff4177b4e5666f681d349d7a530a95781a6c91ad9eac443911d4
+- `libs/compiler/zig/Compiler.zig` 52f5fa1990d68ec03e14c67b55a0f726e853425a17ba43398df6d3bbde699925
 - `libs/compiler/zig/DiskCache.zig` ae6f73fbe35d5c38f321168571822ebf5038e89f8fa4888506ba5b24ae263c1a
 - `libs/compiler/zig/Input.zig` a5b937c3fc5797dc7784859cc8489f329e5a674d558503f879c6ec8e9106e2f6
 - `libs/compiler/zig/LinuxSpawn.zig` 197f216bf07245a93045ed9fb26a9d6f96a4ffcb55ad1b307ae272ac515aa379
-- `libs/compiler/zig/Output.zig` 5001b10703db3c717cc50a0715b9052182e43e9439a2c2f7cd162b69c25d1bac
+- `libs/compiler/zig/Output.zig` 243810be68464c550251b021642ab139db90f6200594843d3b893afeb5135564
 - `libs/compiler/zig/Process.zig` 018595178ac75a3cd4e866c8580dfb205aeb2368ab77d244c4c9b43336c45458
-- `libs/compiler/zig/Project.zig` f42b915e8248924cfbe631a0cbb4379518e9e2cda8d275e90f86742b4bfe7edd
+- `libs/compiler/zig/Project.zig` a03ca5a8b5d0979b890a7617876ca17f6be9a1574cce09137f2670d1e4e27962
 - `libs/compiler/zig/Solc.zig` 4d5bec232910d5a3b5beee2af271c1c72dca282cf9ca31fb7c3ac6955be6bad3
-- `libs/compiler/zig/ast/edges.zig` 6b5c619a1c42cb9ca4b04215bba984bb62454651ea27097e10a7e25764a0f972
-- `libs/compiler/zig/ast/stitch.zig` cc5cbd8bd15d162557e79dac2b73b882c4aaa94a05f44e16e149d5d77a4ca1e5
+- `libs/compiler/zig/ast/edges.zig` 5bf1ea8631bfdf6562dc00987d351e81dd839f79699652a87d5c9f9b34c9a97e
+- `libs/compiler/zig/ast/stitch.zig` 1f0cbb5bf6a3941dbbc25e43e46de9cff304bb53c0b9136fb8bb18ca510743bb
 - `libs/compiler/zig/ast/tree.zig` c10fc8c1d8ecdb1edb4323fc1b1219d2e4b2464e26443b17962102ff46def28d
 - `libs/compiler/zig/example.zig` bc9c5da9eccc0e056023c699a7c16a49920d28718804dc4f97cb6d0c343c9eb6
-- `libs/compiler/zig/integration.zig` 5f1df042ccfdcaee0d899635f06ca24b55f7a032f7d3ed9114cf36e8fc9b023d
-- `libs/compiler/zig/napi.zig` 65af5269c9434ba4e5f9c367614f29452c0fea76bc4268126be2b36e088be5a0
+- `libs/compiler/zig/integration.zig` fc1dcf3f37e873c6cb3a9feab4e38e6d8c859236fd2e053ef3a0c048edb19438
+- `libs/compiler/zig/napi.zig` 277182f907c461b2b00a30ce3c7c07494d3739e101edd7013bbf82f82d40147c
 - `libs/compiler/zig/probe.zig` c627bd9c0589123ea32753fcfb55b55e37b97b168174671ee6450d26c5ed12e9
 - `libs/compiler/zig/root.zig` 72a111095df76766d701cfc08a5237db92c2f223d2cf6cabe1c3b3f92b4462d7

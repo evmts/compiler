@@ -284,3 +284,36 @@ theorem success_partitions_ownership (pipe side : Nat) (p : pipe < 3) (s : side 
   rcases this with h | h <;> by_cases hp : pipe = 0 <;> simp [h, hp]
 
 end LinuxSpawn
+
+namespace DiskPublication
+
+/-- Repeated hits on one live memo entry with a fixed disk path.
+    None disables publication for the call. Some models the outcome of
+    an atomic save if it is attempted. Count successful replacements. -/
+def writes : Bool → List (Option Bool) → Nat
+  | _, [] => 0
+  | true, _ :: rest => writes true rest
+  | false, some true :: rest => 1 + writes true rest
+  | false, _ :: rest => writes false rest
+
+theorem persisted_skips_writes (hits : List (Option Bool)) :
+    writes true hits = 0 := by
+  induction hits with
+  | nil => rfl
+  | cons h t ih => exact ih
+
+theorem publishes_once (hits : List (Option Bool)) :
+    writes false hits = if some true ∈ hits then 1 else 0 := by
+  induction hits with
+  | nil => simp [writes]
+  | cons h t ih =>
+    cases h with
+    | none => simp [writes, ih]
+    | some ok => cases ok <;> simp [writes, ih, persisted_skips_writes]
+
+theorem retry_after_failure (prior later : List (Option Bool))
+    (pending : some true ∉ prior) :
+    writes false (prior ++ some false :: later) = writes false later := by
+  simp [publishes_once, pending]
+
+end DiskPublication

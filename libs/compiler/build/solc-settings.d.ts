@@ -81,6 +81,9 @@ type EwasmOutput = "ewasm" | "ewasm.wast" | "ewasm.wasm";
 
 export type SolcLanguage = "solidity" | "yul";
 export type EvmVersion =
+| "homestead"
+| "tangerineWhistle"
+| "spuriousDragon"
 | "byzantium"
 | "constantinople"
 | "petersburg"
@@ -90,7 +93,8 @@ export type EvmVersion =
 | "paris"
 | "shanghai"
 | "cancun"
-| "prague";
+| "prague"
+| "osaka";
 export type BytecodeHash = "ipfs" | "none" | "bzzr1";
 export type ModelCheckerEngine = "bmc" | "none";
 export type ModelCheckerInvariant = "contract" | "reentrancy";
@@ -102,4 +106,4 @@ export type ModelCheckerSolver =
   | "allz3"
   | "cvc4";
 export type ModelCheckerTarget = "assert" | "require";
-export type RevertStrings = "default" | "strip" | "debug" | "verbosedebug";
+export type RevertStrings = "default" | "strip" | "debug" | "verboseDebug" | "verbosedebug";

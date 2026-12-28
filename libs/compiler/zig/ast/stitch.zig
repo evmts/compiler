@@ -25,23 +25,27 @@ fn canonical(name: String) String {
 
 /// Structural equality avoids serializing whole normalized subtrees and
 /// ignores JSON object order. Array dimensions and user type paths matter.
-fn sameType(a: Value, b: Value) bool {
+fn sameType(a: Value, b: Value, abi: bool) bool {
     if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
     switch (a) {
         .object => |map| {
+            // A parsed address may omit the default "nonpayable" flag.
+            // Only external ABI selectors erase an explicit payable qualifier.
+            if (!abi and tree.is(a, "ElementaryTypeName") and
+                eq(tree.text(a, "stateMutability"), "payable") != eq(tree.text(b, "stateMutability"), "payable")) return false;
             for (map.keys(), map.values()) |key, value| {
                 if (metadata(a, key)) continue;
                 const other = b.object.get(key) orelse return false;
                 if (eq(key, "name") and tree.is(a, "ElementaryTypeName") and value == .string and other == .string) {
                     if (!eq(canonical(value.string), canonical(other.string))) return false;
-                } else if (!sameType(value, other)) return false;
+                } else if (!sameType(value, other, abi)) return false;
             }
             for (b.object.keys()) |key| if (!metadata(b, key) and !map.contains(key)) return false;
             return true;
         },
         .array => |arr| {
             if (arr.items.len != b.array.items.len) return false;
-            for (arr.items, b.array.items) |x, y| if (!sameType(x, y)) return false;
+            for (arr.items, b.array.items) |x, y| if (!sameType(x, y, abi)) return false;
             return true;
         },
         .string => |s| return eq(s, b.string),
@@ -58,10 +62,10 @@ fn parameters(f: Value) ![]const Value {
     return (try tree.list(params.*, "parameters")).items;
 }
 
-fn sameParameter(a: Value, b: Value) !bool {
+fn sameParameter(a: Value, b: Value, abi: bool) !bool {
     const left = tree.get(a, "typeName");
     const right = tree.get(b, "typeName");
-    if (left != null and right != null) return sameType(left.?.*, right.?.*);
+    if (left != null and right != null) return sameType(left.?.*, right.?.*, abi);
     if (left != null or right != null) return false;
     const x = tree.get(a, "typeDescriptions") orelse return error.MissingType;
     const y = tree.get(b, "typeDescriptions") orelse return error.MissingType;
@@ -73,12 +77,21 @@ fn sameParameter(a: Value, b: Value) !bool {
 }
 
 pub fn sameSignature(a: Value, b: Value) !bool {
+    return compareSignature(a, b, false);
+}
+
+pub fn matchesSelector(node: Value, signature: Value) !bool {
+    const visibility = tree.text(node, "visibility");
+    return compareSignature(node, signature, eq(visibility, "public") or eq(visibility, "external"));
+}
+
+fn compareSignature(a: Value, b: Value, abi: bool) !bool {
     if (!eq(tree.text(a, "name"), tree.text(b, "name"))) return false;
     if (!eq(tree.text(a, "kind"), tree.text(b, "kind"))) return false;
     const left = try parameters(a);
     const right = try parameters(b);
     if (left.len != right.len) return false;
-    for (left, right) |x, y| if (!try sameParameter(x, y)) return false;
+    for (left, right) |x, y| if (!try sameParameter(x, y, abi)) return false;
     return true;
 }
 
@@ -133,7 +146,7 @@ test "matching ignores reordered metadata while preserving type structure" {
         \\{"length":2,"baseType":{"name":"uint256","src":"x","nodeType":"ElementaryTypeName"},"nodeType":"ArrayTypeName"}
     , .{});
     defer right.deinit();
-    try t.expect(sameType(left.value, right.value));
+    try t.expect(sameType(left.value, right.value, false));
     tree.get(right.value, "length").?.* = .{ .integer = 3 };
-    try t.expect(!sameType(left.value, right.value));
+    try t.expect(!sameType(left.value, right.value, false));
 }

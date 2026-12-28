@@ -394,3 +394,30 @@ test "republishing a synthetic artifact repairs a same-length change" {
     defer t.allocator.free(restored);
     try t.expectEqualStrings(contract, restored);
 }
+
+test "project selection survives discovery and request teardown without contract output" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpPath(&tmp);
+    defer t.allocator.free(root);
+    const result = blk: {
+        var project = try tevm.Project.open(t.allocator, t.io, root, .foundry);
+        defer project.deinit();
+        var compiler = Compiler.init(t.allocator, t.io, .{ .capture_input = true });
+        defer compiler.deinit();
+        var empty = try project.compileProject(&compiler, .{});
+        defer empty.deinit();
+        try t.expect(!empty.hasCompilerErrors());
+        try t.expect(empty.input == null and empty.selected_source == null);
+        try t.expectError(error.ContractNotFound, project.compileContract(&compiler, "A", .{}));
+        try tmp.dir.createDirPath(t.io, "src");
+        try tmp.dir.writeFile(t.io, .{ .sub_path = "src/A.sol", .data = "contract A {}" });
+        break :blk try project.compileContract(&compiler, "A", .{ .parse_only = true });
+    };
+    var owned = result;
+    defer owned.deinit();
+    try expectSuccess(owned);
+    try t.expectEqualStrings("src/A.sol", owned.selected_source.?);
+    try t.expect(owned.ast(owned.selected_source.?) != null);
+    try t.expectEqual(0, owned.contracts.len);
+}

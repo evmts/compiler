@@ -143,12 +143,15 @@ function mergeSettings(base, patch) {
 // Preserve the public binding's case-insensitive enums. Keep unrecognized
 // standard JSON values intact for newer compilers and their diagnostics.
 function canonicalEnum(value, choices) {
-	if (typeof value !== 'string') return value
+	if (typeof value !== 'string' || choices.includes(value)) return value
 	const lower = value.toLowerCase()
-	return choices.includes(lower) ? lower : value
+	return choices.find((choice) => choice.toLowerCase() === lower) ?? value
 }
 
 const forks = [
+	'homestead',
+	'tangerineWhistle',
+	'spuriousDragon',
 	'byzantium',
 	'constantinople',
 	'petersburg',
@@ -171,7 +174,7 @@ function normalizeSettings(extra) {
 	if (extra.debug?.revertStrings != null)
 		extra.debug = {
 			...extra.debug,
-			revertStrings: canonicalEnum(extra.debug.revertStrings, ['default', 'strip', 'debug', 'verbosedebug']),
+			revertStrings: canonicalEnum(extra.debug.revertStrings, ['default', 'strip', 'debug', 'verboseDebug']),
 		}
 	if (extra.modelChecker) {
 		const checker = { ...extra.modelChecker }
@@ -213,7 +216,11 @@ function settings(opts, language, requireAst = false) {
 	}
 	if (!requireAst && extra.stopAfter === 'parsing' && extra.outputSelection == null)
 		extra.outputSelection = { '*': { '': ['ast'] } }
-	if (!Object.values(extra.outputSelection ?? {}).some((group) => Object.values(group).some((items) => items.length))) {
+	if (
+		!Object.values(extra.outputSelection ?? {}).some((group) =>
+			Object.values(group).some((items) => items.some((item) => typeof item !== 'string' || item.trim().length > 0)),
+		)
+	) {
 		extra.outputSelection = {
 			'*': {
 				'': ['ast'],
@@ -257,7 +264,7 @@ function open(opts, project, overrideVersion = false) {
 			...env(),
 			solc,
 			svm: svm(),
-			version,
+			version: project ? version : preflight,
 			override_version: overrideVersion,
 			vyper: opts.vyperSettings?.path,
 			...project,
@@ -361,6 +368,7 @@ class Compiler {
 			canReuse &&
 			this.#memo?.severity === options.compilerSeverity &&
 			this.#memo?.noArtifacts === options.noArtifacts &&
+			this.#memo?.inline === req.inline &&
 			this.#memo?.ignored === options.ignoredErrorCodes
 				? this.#memo
 				: undefined
@@ -378,6 +386,7 @@ class Compiler {
 		const output = new CompileOutput(response, {
 			...options,
 			language,
+			primary: req.inline ? req.sources[0]?.path : undefined,
 			select: req.op === 'contract' ? req.target : undefined,
 		})
 		if (canReuse && response.token != null)
@@ -385,6 +394,7 @@ class Compiler {
 				token: response.token,
 				output,
 				severity: options.compilerSeverity,
+				inline: req.inline,
 				noArtifacts: options.noArtifacts,
 				ignored: options.ignoredErrorCodes?.length ? [...options.ignoredErrorCodes] : undefined,
 			}
@@ -469,6 +479,7 @@ class Ast {
 		this.#defaults = { options: this.#options, session: this.#session }
 	}
 	#edit(op, request, opts) {
+		checkOptions(opts ?? {})
 		if (op !== 'parse' && !this.#unit) throw new Error('Ast has no target AST. Call from_source first.')
 		const parse = op === 'parse'
 		const base = parse ? this.#defaults.options : this.#options
@@ -794,11 +805,13 @@ function projectSource(paths, name, slashPaths) {
 }
 
 class CompileOutput {
+	#primary
 	#raw
 	#artifacts
 	#diagnostics
 	constructor(response = {}, opts = {}) {
 		if (opts === internal) {
+			this.#primary = response.#primary
 			this.#raw = response.#raw
 			this.#artifacts = response.#artifacts
 			this.#diagnostics = response.#diagnostics
@@ -895,6 +908,7 @@ class CompileOutput {
 			}
 		}
 		this.#artifacts = Object.fromEntries(sources)
+		if (opts.primary != null) this.#primary = virtual ?? sourcePathFor(opts.primary)
 		this.#raw = project && cacheHit && !opts.noArtifacts ? { contracts: {}, sources: {}, errors: [] } : raw
 	}
 	get artifactsJson() {
@@ -904,6 +918,8 @@ class CompileOutput {
 		return map(this.#artifacts, (data) => new SourceArtifacts(data, internal))
 	}
 	get artifact() {
+		if (this.#primary && Object.hasOwn(this.#artifacts, this.#primary))
+			return new SourceArtifacts(this.#artifacts[this.#primary], internal)
 		const sources = Object.values(this.#artifacts)
 		return sources.length === 1 ? new SourceArtifacts(sources[0], internal) : undefined
 	}

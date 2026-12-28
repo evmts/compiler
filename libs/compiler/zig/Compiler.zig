@@ -30,6 +30,7 @@ pub const Config = struct {
 const Cache = struct {
     request: []u8,
     response: []u8,
+    persisted: bool,
 
     fn deinit(self: Cache, allocator: Allocator) void {
         allocator.free(self.request);
@@ -176,6 +177,17 @@ pub fn Compiler(comptime config: Config) type {
             if (config.cache_bytes != 0 and eligible) {
                 if (self.cache) |cache| {
                     if (std.mem.eql(u8, cache.request, request)) {
+                        // A noArtifacts call may populate memory without writing the
+                        // disk cache. Publish on the first subsequent writable hit.
+                        if (config.backend == Process and !cache.persisted) {
+                            if (self.options.cache_dir) |dir| {
+                                if (self.binary_digest == null) self.binary_digest = try DiskCache.executableDigest(self.io, self.options.solc);
+                                const entry = try DiskCache.init(a, dir, self.binary_digest.?, request);
+                                defer entry.deinit(a);
+                                try entry.save(self.io, cache.response);
+                                self.cache.?.persisted = true;
+                            }
+                        }
                         const id = if (self.generation < std.math.maxInt(u32)) self.generation else null;
                         if (id != null and token == id) return null;
                         var out = try self.decode(request, cache.response);
@@ -209,7 +221,7 @@ pub fn Compiler(comptime config: Config) type {
                     } else out.cache_hit = true;
                 }
                 self.evict();
-                self.cache = .{ .request = request, .response = response };
+                self.cache = .{ .request = request, .response = response, .persisted = disk != null };
                 self.generation +|= 1;
                 if (self.generation < std.math.maxInt(u32)) out.memo_token = self.generation;
                 retained = true;

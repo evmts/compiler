@@ -29,12 +29,12 @@ pub const Paths = struct {
 };
 
 const Profile = struct {
-    src: String = "src",
-    out: String = "out",
+    src: ?String = null,
+    out: ?String = null,
     @"test": String = "test",
     script: String = "script",
     cache_path: String = "cache",
-    libs: []const String = &.{"lib"},
+    libs: ?[]const String = null,
     remappings: []const String = &.{},
     include_paths: []const String = &.{},
     allow_paths: []const String = &.{},
@@ -91,7 +91,7 @@ pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project
         .hardhat => .{ .src = "contracts", .out = "artifacts", .libs = &.{"node_modules"} },
         .synthetic => .{ .src = ".", .out = ".tevm/out", .cache_path = ".tevm/cache", .libs = &.{}, .script = "scripts" },
     };
-    const artifacts = try resolve(a, absolute, profile.out);
+    const artifacts = try resolve(a, absolute, profile.out.?);
     const build_infos = try resolve(a, artifacts, "build-info");
     var settings: Input.Settings = .{};
     var version: ?String = null;
@@ -133,15 +133,17 @@ pub fn open(allocator: Allocator, io: Io, root: String, layout: Layout) !Project
         .cache = try path.join(a, &.{ try resolve(a, absolute, profile.cache_path), "solidity-files-cache.json" }),
         .artifacts = artifacts,
         .build_infos = build_infos,
-        .sources = try resolve(a, absolute, profile.src),
+        .sources = try resolve(a, absolute, profile.src.?),
         .tests = try resolve(a, absolute, profile.@"test"),
         .scripts = try resolve(a, absolute, profile.script),
-        .libraries = try resolveAll(a, absolute, profile.libs, false),
+        .libraries = try resolveAll(a, absolute, profile.libs.?, false),
         .include_paths = try resolveAll(a, absolute, profile.include_paths, false),
         .allowed_paths = try resolveAll(a, absolute, profile.allow_paths, true),
         .virtual_sources = if (layout == .synthetic) try resolve(a, absolute, ".tevm/virtual-sources") else null,
     };
-    return .{ .arena = arena, .io = io, .paths = paths, .layout = layout, .settings = settings, .hardhat_settings = standard, .solc_version = version };
+    var project: Project = .{ .arena = arena, .io = io, .paths = paths, .layout = layout, .settings = settings, .hardhat_settings = standard, .solc_version = version };
+    project.paths.allowed_paths = try project.canonicalPaths(a, paths.allowed_paths);
+    return project;
 }
 
 pub fn deinit(self: *Project) void {
@@ -151,7 +153,29 @@ pub fn deinit(self: *Project) void {
     self.* = undefined;
 }
 
+fn hasDir(dir: Dir, io: Io, name: String) !bool {
+    const opened = dir.openDir(io, name, .{}) catch |err| switch (err) {
+        error.FileNotFound, error.NotDir => return false,
+        else => return err,
+    };
+    opened.close(io);
+    return true;
+}
+
+// The default Foundry profile also recognizes Hardhat-style directories.
+// Resolve defaults only for absent fields, including an explicit empty libs.
 fn loadFoundry(a: Allocator, io: Io, dir: Dir) !Profile {
+    var profile = try readProfile(a, io, dir);
+    if (profile.src == null) profile.src = if (!try hasDir(dir, io, "src") and try hasDir(dir, io, "contracts")) "contracts" else "src";
+    if (profile.out == null) profile.out = if (!try hasDir(dir, io, "out") and try hasDir(dir, io, "artifacts")) "artifacts" else "out";
+    if (profile.libs == null) profile.libs = if (try hasDir(dir, io, "node_modules"))
+        if (try hasDir(dir, io, "lib")) &.{ "lib", "node_modules" } else &.{"node_modules"}
+    else
+        &.{"lib"};
+    return profile;
+}
+
+fn readProfile(a: Allocator, io: Io, dir: Dir) !Profile {
     const bytes = dir.readFileAlloc(io, "foundry.toml", a, .limited(1024 * 1024)) catch |err| switch (err) {
         error.FileNotFound => return .{},
         else => return err,
@@ -177,7 +201,7 @@ fn foundryRemappings(a: Allocator, io: Io, dir: Dir, profile: Profile) ![]const 
     for (profile.remappings) |value| try appendMapping(a, &mappings, value);
     for (try loadRemappings(a, io, dir)) |value| try appendMapping(a, &mappings, value);
     const start = mappings.items.len;
-    for (profile.libs) |lib| {
+    for (profile.libs.?) |lib| {
         const folder = dir.openDir(io, lib, .{ .iterate = true }) catch |err| switch (err) {
             error.FileNotFound => continue,
             else => return err,
@@ -185,7 +209,7 @@ fn foundryRemappings(a: Allocator, io: Io, dir: Dir, profile: Profile) ![]const 
         defer folder.close(io);
         var iterator = folder.iterate();
         while (try iterator.next(io)) |entry| {
-            if (entry.kind != .directory or entry.name[0] == '.') continue;
+            if ((entry.kind != .directory and entry.kind != .sym_link) or entry.name[0] == '.') continue;
             const relative = try path.join(a, &.{ entry.name, "src" });
             const source = folder.openDir(io, relative, .{}) catch |err| switch (err) {
                 error.FileNotFound, error.NotDir => continue,
@@ -319,20 +343,41 @@ pub fn sourceFiles(self: Project, a: Allocator, io: Io, language: Input.Language
             else => return err,
         };
         defer dir.close(io);
-        // A configured source root can itself be a symlink. Compare ignore
-        // rules on physical paths but keep logical import names unchanged.
-        const physical = if (self.ignored_paths.len != 0) try Dir.cwd().realPathFileAlloc(io, root, a) else null;
-        defer if (physical) |resolved| a.free(resolved);
-        if (physical) |resolved| {
-            if (self.ignoredPath(resolved)) continue;
-        }
+        const physical = try Dir.cwd().realPathFileAlloc(io, root, a);
+        defer a.free(physical);
+        if (self.ignoredPath(physical)) continue;
+        var links = std.heap.ArenaAllocator.init(a);
+        defer links.deinit();
+        const scratch = links.allocator();
+        var followed: std.StringHashMapUnmanaged(void) = .empty;
+        try followed.put(scratch, physical, {});
         var walker = try dir.walkSelectively(a);
         defer walker.deinit();
-        while (try walker.next(io)) |item| {
-            if (physical) |resolved| {
-                const file = try path.join(a, &.{ resolved, item.path });
-                defer a.free(file);
-                if (self.ignoredPath(file)) continue;
+        while (try walker.next(io)) |entry| {
+            var item = entry;
+            // Keep logical names for imports. Resolve linked locations before
+            // following them, enforcing the same physical ignore boundaries.
+            if (item.kind == .sym_link or self.ignored_paths.len != 0) {
+                const real = item.dir.realPathFileAlloc(io, item.basename, a) catch |err| switch (err) {
+                    error.FileNotFound, error.NotDir, error.SymLinkLoop => continue,
+                    else => return err,
+                };
+                defer a.free(real);
+                if (self.ignoredPath(real)) continue;
+                if (item.kind == .sym_link) {
+                    if (!within(physical, real) and !within(self.paths.root, real)) {
+                        for (self.paths.allowed_paths) |allowed| {
+                            if (within(allowed, real)) break;
+                        } else continue;
+                    }
+                    item.kind = (try item.dir.statFile(io, item.basename, .{})).kind;
+                    if (item.kind == .directory) {
+                        const parent = try item.dir.realPathFileAlloc(io, ".", a);
+                        defer a.free(parent);
+                        if (within(real, parent) or std.mem.eql(u8, real, parent) or followed.contains(real)) continue;
+                        try followed.put(scratch, try scratch.dupe(u8, real), {});
+                    }
+                }
             }
             if (item.kind == .directory) {
                 if (item.basename[0] == '.' or std.mem.eql(u8, item.basename, "node_modules")) continue;
@@ -441,9 +486,11 @@ pub fn resolverOptions(self: Project, a: Allocator, base: Options) !Options {
 }
 
 const tree = @import("ast/tree.zig");
-const Selection = union(enum) {
-    files: []const String,
-    dependency: Input.Source,
+const Dependency = struct { source: Input.Source, physical: String };
+const Selection = struct {
+    files: []const String = &.{},
+    dependency: ?Dependency = null,
+    entry: ?String = null,
 };
 
 // solc 0.8.4 emits only "file" in parsing mode. Derive the logical
@@ -512,7 +559,7 @@ fn within(dir: String, file: String) bool {
 // logical names reported by solc, within configured search/allowed roots.
 // Ignore unresolved imports here so an unrelated broken file cannot hide
 // a valid target. Compiling a target still reports its own missing imports.
-fn dependency(self: Project, a: Allocator, search: []const String, allowed: []const String, key: String, remaining: *usize) !?Input.Source {
+fn dependency(self: Project, a: Allocator, search: []const String, allowed: []const String, key: String, remaining: *usize) !?Dependency {
     if (std.mem.findScalar(u8, key, 0) != null) return null;
     var match: ?String = null;
     for (search) |base| {
@@ -535,10 +582,10 @@ fn dependency(self: Project, a: Allocator, search: []const String, allowed: []co
     if (stat.kind != .file) return null;
     const content = try Dir.cwd().readFileAlloc(self.io, file, a, .limited(remaining.*));
     remaining.* -= content.len;
-    return .{ .path = key, .content = content };
+    return .{ .source = .{ .path = key, .content = content }, .physical = file };
 }
 
-fn importedContract(self: Project, a: Allocator, parser: anytype, units: Output, files: []const String, name: String, parse: Input.Settings) !?Input.Source {
+fn importedContract(self: Project, a: Allocator, parser: anytype, units: Output, files: []const String, name: String, parse: Input.Settings, selected: ?String, excluded: *bool) !?Dependency {
     var pending: std.ArrayList(String) = .empty;
     var seen: std.StringHashMapUnmanaged(void) = .empty;
     for (files) |file| try seen.put(a, file, {});
@@ -550,17 +597,44 @@ fn importedContract(self: Project, a: Allocator, parser: anytype, units: Output,
     const search = try std.mem.concat(a, String, &.{ &.{self.paths.root}, parser.options.include_paths });
     const allowed = try std.mem.concat(a, String, &.{ search, parser.options.allow_paths });
     var remaining: usize = @TypeOf(parser.*).max_input_bytes;
-    var match: ?Input.Source = null;
+    var match: ?Dependency = null;
+    var physical: std.StringHashMapUnmanaged(String) = .empty;
+    const selected_path = if (selected) |entry| try Dir.cwd().realPathFileAlloc(self.io, try resolve(a, self.paths.root, entry), a) else null;
     var batch: std.ArrayList(Input.Source) = .empty;
     while (pending.items.len != 0) {
         batch.clearRetainingCapacity();
         for (pending.items) |key| {
-            if (try self.dependency(a, search, allowed, key, &remaining)) |source| try batch.append(a, source);
+            if (try self.dependency(a, search, allowed, key, &remaining)) |dep| {
+                try physical.put(a, key, dep.physical);
+                try batch.append(a, dep.source);
+            }
         }
         pending.clearRetainingCapacity();
         if (batch.items.len == 0) break;
         var parsed = try parser.compileSources(.solidity, batch.items, parse);
         defer parsed.deinit();
+        // A single parser error suppresses every AST in a solc response.
+        // Retry with the surviving units and retain the original graph for
+        // a diagnostic build when no matching declaration can be found.
+        while (parsed.hasCompilerErrors()) {
+            excluded.* = true;
+            var broken: std.StringHashMapUnmanaged(void) = .empty;
+            for (parsed.diagnostics) |d| {
+                if (d.severity != .@"error") continue;
+                if (d.source_location) |loc| try broken.put(a, tree.text(loc, "file"), {});
+            }
+            var count: usize = 0;
+            for (batch.items) |src| {
+                if (broken.contains(src.path)) continue;
+                batch.items[count] = src;
+                count += 1;
+            }
+            if (count == 0 or count == batch.items.len) break;
+            batch.shrinkRetainingCapacity(count);
+            var retry = try parser.compileSources(.solidity, batch.items, parse);
+            std.mem.swap(Output, &parsed, &retry);
+            retry.deinit();
+        }
         for (batch.items) |source| {
             const unit = parsed.ast(source.path) orelse continue;
             try collectImports(a, unit, source.path, parse.remappings, &pending, &seen);
@@ -568,8 +642,16 @@ fn importedContract(self: Project, a: Allocator, parser: anytype, units: Output,
                 error.ContractNotFound => continue,
                 else => return err,
             };
-            if (match != null) return error.AmbiguousContract;
-            match = source;
+            const file = physical.get(source.path).?;
+            if (selected_path) |entry| {
+                if (std.mem.eql(u8, entry, file)) continue;
+                return error.AmbiguousContract;
+            }
+            if (match) |prior| {
+                if (std.mem.eql(u8, prior.physical, file)) continue;
+                return error.AmbiguousContract;
+            }
+            match = .{ .source = source, .physical = file };
         }
     }
     return match;
@@ -606,7 +688,7 @@ fn selectFiles(self: Project, a: Allocator, compiler: anytype, root: Dir, files:
             break;
         }
     }
-    const excluded_broken = units.hasCompilerErrors();
+    var excluded_broken = units.hasCompilerErrors();
     if (excluded_broken) {
         // Exclude files with parser errors on the discovery pass. If no
         // declaration can be found, preserve the original diagnostics.
@@ -632,12 +714,16 @@ fn selectFiles(self: Project, a: Allocator, compiler: anytype, root: Dir, files:
             error.ContractNotFound => continue,
             else => return err,
         };
-        if (selected != null) return error.AmbiguousContract;
+        if (selected) |prior| {
+            const lhs = try Dir.cwd().realPathFileAlloc(self.io, try resolve(a, self.paths.root, prior), a);
+            const rhs = try Dir.cwd().realPathFileAlloc(self.io, try resolve(a, self.paths.root, file), a);
+            if (std.mem.eql(u8, lhs, rhs)) continue;
+            return error.AmbiguousContract;
+        }
         selected = file;
     }
-    if (try self.importedContract(a, &parser, units, files, name, parse)) |dep| {
-        if (selected != null) return error.AmbiguousContract;
-        return .{ .dependency = dep };
+    if (try self.importedContract(a, &parser, units, files, name, parse, selected, &excluded_broken)) |dep| {
+        return .{ .dependency = dep, .entry = dep.source.path };
     }
     const entry = selected orelse return if (excluded_broken) .{ .files = files } else error.ContractNotFound;
     var pending: std.ArrayList(String) = .empty;
@@ -655,7 +741,7 @@ fn selectFiles(self: Project, a: Allocator, compiler: anytype, root: Dir, files:
     for (files) |file| if (needed.contains(file)) {
         try filtered.append(a, file);
     };
-    return .{ .files = filtered.items };
+    return .{ .files = filtered.items, .entry = entry };
 }
 
 pub fn compileProject(self: Project, compiler: anytype, overrides: Input.Settings) !Output {
@@ -681,6 +767,10 @@ pub fn sourceName(self: Project, scratch: Allocator, file: String) !String {
 /// The JSON object and any rewritten keys live in the caller's scratch arena.
 /// Do not silently drop entries when two spellings address the same file.
 pub fn fileSettings(self: Project, scratch: Allocator, settings: Input.Settings) !Input.Settings {
+    return self.settingsFor(scratch, settings, .{});
+}
+
+fn settingsFor(self: Project, scratch: Allocator, settings: Input.Settings, selection: Selection) !Input.Settings {
     if (settings.json == null) return settings;
     var obj = try settings.standardObject(scratch);
     var changed = false;
@@ -700,7 +790,45 @@ pub fn fileSettings(self: Project, scratch: Allocator, settings: Input.Settings)
                     error.FileNotFound, error.NotDir => try path.resolveAlloc(scratch, &.{name}),
                     else => return err,
                 };
-                break :blk try self.sourceName(scratch, physical);
+                // The compiler uses the logical spelling from the input graph.
+                // Prefer a direct selection, then translate physical source roots
+                // back to their logical project names (including directory links).
+                if (selection.dependency) |dep| {
+                    if (std.mem.eql(u8, dep.physical, physical)) break :blk dep.source.path;
+                }
+                const absolute = try path.resolveAlloc(scratch, &.{name});
+                const direct = try self.sourceName(scratch, absolute);
+                for (selection.files) |unit| {
+                    if (std.mem.eql(u8, unit, direct)) break :blk direct;
+                }
+                const canonical = try self.sourceName(scratch, physical);
+                for (selection.files) |unit| {
+                    if (std.mem.eql(u8, unit, canonical)) break :blk canonical;
+                }
+                if (selection.files.len != 0) {
+                    for ([_]String{ self.paths.sources, self.paths.tests, self.paths.scripts }) |dir| {
+                        const real = Dir.cwd().realPathFileAlloc(self.io, dir, scratch) catch |err| switch (err) {
+                            error.FileNotFound, error.NotDir => continue,
+                            else => return err,
+                        };
+                        if (!within(real, physical)) continue;
+                        const alias = try self.sourceName(scratch, try path.join(scratch, &.{ dir, std.mem.trimStart(u8, physical[real.len..], path.sep_str) }));
+                        for (selection.files) |unit| {
+                            if (std.mem.eql(u8, unit, alias)) break :blk alias;
+                        }
+                    }
+                }
+                // Bare package imports and root-relative imports can legally
+                // address the same file. Give both spellings the same setting.
+                for ([_][]const String{ self.paths.include_paths, self.paths.libraries }) |roots| for (roots) |dir| {
+                    if (!within(dir, physical)) continue;
+                    const bare = std.mem.trimStart(u8, physical[dir.len..], path.sep_str);
+                    if (bare.len == 0 or std.mem.eql(u8, bare, canonical)) continue;
+                    const result = try mapped.object.getOrPut(scratch, bare);
+                    if (!result.found_existing) result.value_ptr.* = entry;
+                    changed = true;
+                };
+                break :blk canonical;
             } else name;
             if (mapped.object.contains(logical)) return error.DuplicateSourcePath;
             try mapped.object.put(scratch, logical, entry);
@@ -712,28 +840,38 @@ pub fn fileSettings(self: Project, scratch: Allocator, settings: Input.Settings)
     return .{ .json = try std.json.Stringify.valueAlloc(scratch, obj, .{}) };
 }
 
+fn withSelection(value: Output, entry: ?String) !Output {
+    var result = value;
+    errdefer result.deinit();
+    if (entry) |file| result.selected_source = try result.arena.allocator().dupe(u8, file);
+    return result;
+}
+
 fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings, target: ?String) !Output {
     const a = compiler.allocator;
     var scratch: std.heap.ArenaAllocator = .init(a);
     defer scratch.deinit();
     const files = try self.sourceFiles(scratch.allocator(), compiler.io, .solidity);
     try self.checkVersion(a, compiler.io, compiler.options);
-    const settings = try self.fileSettings(scratch.allocator(), try self.buildSettings(scratch.allocator(), overrides));
+    // Empty project inventories are valid. No compiler ran, so there is
+    // no input to publish. Explicit source requests still reject empty lists.
+    if (files.len == 0 and target == null) return Output.parse(a, "{\"sources\":{},\"contracts\":{},\"errors\":[]}");
     // Use one logical source name for both "./B.sol" and "src/B.sol"
     // inside src/A.sol. Never change process cwd to resolve project files.
     const root = try Dir.openDirAbsolute(compiler.io, self.paths.root, .{});
     defer root.close(compiler.io);
     const names = try scratch.allocator().alloc(String, files.len);
     for (names, files) |*name, file| name.* = try self.sourceName(scratch.allocator(), file);
-    const selected = if (target) |name| switch (try self.selectFiles(scratch.allocator(), compiler, root, names, name, settings)) {
-        .files => |list| list,
-        .dependency => |dep| {
-            const options = try self.resolverOptions(scratch.allocator(), compiler.options);
-            var resolver = @TypeOf(compiler.*).init(a, compiler.io, options);
-            defer resolver.deinit();
-            return resolver.compileSources(.solidity, &.{dep}, settings);
-        },
-    } else names;
+    const defaults = try self.buildSettings(scratch.allocator(), overrides);
+    const selection = if (target) |name| try self.selectFiles(scratch.allocator(), compiler, root, names, name, defaults) else Selection{ .files = names };
+    const settings = try self.settingsFor(scratch.allocator(), defaults, selection);
+    if (selection.dependency) |dep| {
+        const options = try self.resolverOptions(scratch.allocator(), compiler.options);
+        var resolver = @TypeOf(compiler.*).init(a, compiler.io, options);
+        defer resolver.deinit();
+        return withSelection(try resolver.compileSources(.solidity, &.{dep.source}, settings), selection.entry);
+    }
+    const selected = selection.files;
     var result = try compiler.compileFiles(root, selected, settings);
     // A project can import a library outside the enumerated source tree.
     // Let solc resolve that import under the explicit project root. A disk
@@ -745,25 +883,25 @@ fn compileSelection(self: Project, compiler: anytype, overrides: Input.Settings,
             const options = try self.resolverOptions(scratch.allocator(), compiler.options);
             var resolver = @TypeOf(compiler.*).init(a, compiler.io, options);
             defer resolver.deinit();
-            return resolver.compileFiles(root, selected, settings);
+            return withSelection(try resolver.compileFiles(root, selected, settings), selection.entry);
         }
     }
-    return result;
+    return withSelection(result, selection.entry);
 }
 
 pub fn compileContract(self: Project, compiler: anytype, name: String, overrides: Input.Settings) !Output {
     var out = try self.compileSelection(compiler, overrides, name);
     errdefer out.deinit();
     if (out.hasCompilerErrors()) return out;
-    var selected: ?usize = null;
+    const source = out.selected_source orelse return error.ContractNotFound;
     for (out.contracts, 0..) |contract, i| {
-        if (std.mem.eql(u8, name, contract.name)) {
-            if (selected != null) return error.AmbiguousContract;
-            selected = i;
-        }
+        if (!std.mem.eql(u8, source, contract.source_path) or !std.mem.eql(u8, name, contract.name)) continue;
+        out.contracts = out.contracts[i..][0..1];
+        return out;
     }
-    const index = selected orelse return error.ContractNotFound;
-    out.contracts = out.contracts[index..][0..1];
+    // A source-only output selection can omit every contract artifact.
+    // Declaration existence has already been established during discovery.
+    out.contracts = &.{};
     return out;
 }
 

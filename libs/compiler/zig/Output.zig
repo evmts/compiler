@@ -14,6 +14,8 @@ input: ?String = null,
 diagnostics: []const Diagnostic,
 contracts: []const Contract,
 cache_hit: bool = false,
+/// Resolved unit for a named project build, even for AST-only output.
+selected_source: ?String = null,
 /// Opaque identity of an admitted response within this compiler lifetime.
 /// Consumers can use it for compileWithMemo to avoid decoding a second copy.
 memo_token: ?u32 = null,

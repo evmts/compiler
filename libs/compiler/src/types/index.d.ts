@@ -56,7 +56,7 @@ export declare class CompileOutput<
   get artifactsJson(): Record<string, unknown>;
   /** Mapping of source paths to compiled artifacts. */
   get artifacts(): ArtifactMap<THasErrors, TSourcePaths>;
-  /** Convenience accessor when only a single source produced output. */
+  /** Primary inline source for compileSource, or the sole source when exactly one produced output. */
   get artifact(): ArtifactValue<THasErrors, TSourcePaths>;
   /** Compiler diagnostics promoted to `Error` severity. */
   get errors(): THasErrors extends true
@@ -255,7 +255,7 @@ export interface AstConfigOptions {
 
 /** Serializable projection of `CompileOutput` exposed to JS callers. */
 export interface CompileOutputJson {
-  /** Snapshot for the sole source artifact when only one file produced output. */
+  /** Snapshot of the primary inline source or sole source artifact. */
   artifact?: SourceArtifactsJson | undefined
   /** Map of every source artifact keyed by canonical path. */
   artifacts?: Record<string, SourceArtifactsJson> | undefined
@@ -469,7 +469,7 @@ export interface DebuggingSettings {
   /** Controls how revert strings are emitted (`Default`, `Strip`, `Debug`, `VerboseDebug`). */
   revertStrings?: import('./solc-settings').RevertStrings | undefined
   /** Additional debug information tags. Defaults to Solc's list (currently `"location"`) when empty. */
-  debugInfo: Array<string>
+  debugInfo?: Array<string>
 }
 
 export interface EwasmOutput {

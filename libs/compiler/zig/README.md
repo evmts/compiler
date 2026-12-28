@@ -193,7 +193,9 @@ operations target the last contract unless `.contract` is provided.
 The default `.safe` strategy appends declarations and leaves collisions
 for solc to diagnose. With `.strategy = .replace`, matching functions
 use canonical syntax signatures, so replacing `get(uint)` preserves
-`get(address)`. Other named declarations match on kind and name.
+`get(address)`. Replacement and internal selectors distinguish `address`
+from `address payable`. External selectors accept ABI-style `address`
+for both types. Other named declarations match on kind and name.
 
 Edge instrumentation inserts hooks on entry, immediately before explicit
 returns and at fallthrough. Entry snippets are included when looking for
@@ -226,7 +228,10 @@ if (output.hasCompilerErrors()) return error.CompilationFailed;
 Choose `.foundry`, `.hardhat` or `.synthetic` explicitly. Inspect
 `project.paths` for canonical roots and resolved directories. The Foundry
 adapter reads the default profile's paths, version, optimizer, EVM version,
-via-IR flag and remappings. It merges explicit mappings from TOML and remappings.txt
+via-IR flag and remappings. Omitted paths use Foundry's directory detection
+for `src` or `contracts`, `out` or `artifacts`, and installed library roots.
+Explicit TOML paths take precedence. Source links are followed within the
+project and configured roots. It merges explicit mappings from TOML and remappings.txt
 before adding conventional library mappings for lib/*/src. A TOML solc
 path is ignored. Select a trusted executable explicitly. The Hardhat adapter reads compiler settings
 from the newest external build-info JSON with deterministic filename tie breaking.
@@ -239,7 +244,9 @@ to discover the selected unit and its transitive imports before type checking.
 Imported contracts can be selected directly. The search follows import
 directives from project sources and skips unreferenced library files.
 It narrows `output.contracts` and keeps the complete backend response for
-that graph in `output.raw`.
+that graph in `output.raw`. The result owns `selected_source` even if the
+requested output includes only the AST. This makes an empty contract list
+distinguishable from a missing declaration.
 
 To publish a successful output, call
 `project.writeArtifacts(allocator, io, output)`. Enable `capture_input` in

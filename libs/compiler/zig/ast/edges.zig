@@ -42,7 +42,7 @@ pub fn fragment(a: Allocator, selector: String, hooks: Hooks) ![]u8 {
 
 fn matches(node: Value, selector: String, signature: ?Value) !bool {
     if (!tree.is(node, "FunctionDefinition")) return false;
-    if (signature) |f| return stitch.sameSignature(node, f);
+    if (signature) |f| return stitch.matchesSelector(node, f);
     for ([_]String{ "constructor", "fallback", "receive" }) |kind| {
         if (std.ascii.eqlIgnoreCase(selector, kind)) return tree.eq(tree.text(node, "kind"), kind);
     }

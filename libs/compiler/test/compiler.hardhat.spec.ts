@@ -84,6 +84,13 @@ describe('Compiler.fromHardhatRoot', () => {
 		expect(greeter?.methodIdentifiers).toBeDefined()
 	})
 
+	test('inline imports keep the primary artifact after error narrowing', () => {
+		const compiler = Compiler.fromHardhatRoot(HARDHAT_PROJECT)
+		const output = compiler.compileSource('import "contracts/Counter.sol"; contract Inline is Counter {}')
+		if (output.hasCompilerErrors()) throw new Error(JSON.stringify(output.diagnostics))
+		expect(output.artifact.contracts.Inline.name).toBe('Inline')
+	})
+
 	test('compileContract returns a single matching artifact', () => {
 		const compiler = Compiler.fromHardhatRoot(HARDHAT_PROJECT)
 		const output = compiler.compileContract('Greeter')
