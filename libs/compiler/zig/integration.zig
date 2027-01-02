@@ -200,6 +200,132 @@ fn tmpPath(tmp: *std.testing.TmpDir) ![]u8 {
     return t.allocator.dupe(u8, buf[0..len]);
 }
 
+const SkipAtom = enum { a, b, @"?", @"*", @"[!a]", @"{a,bb}" };
+
+// Try every partition of the path between atoms. The fixed "src/" and
+// ".sol" anchors are outside this model, so basename shortcuts cannot match.
+fn matchesAtoms(atoms: []const SkipAtom, path: []const u8) bool {
+    if (atoms.len == 0) return path.len == 0;
+    const rest = atoms[1..];
+    switch (atoms[0]) {
+        .@"*" => {
+            for (0..path.len + 1) |cut| {
+                if (matchesAtoms(rest, path[cut..])) return true;
+            }
+            return false;
+        },
+        .@"{a,bb}" => return (std.mem.startsWith(u8, path, "a") and matchesAtoms(rest, path[1..])) or
+            (std.mem.startsWith(u8, path, "bb") and matchesAtoms(rest, path[2..])),
+        .@"?" => return path.len > 0 and matchesAtoms(rest, path[1..]),
+        .@"[!a]" => return path.len > 0 and path[0] != 'a' and matchesAtoms(rest, path[1..]),
+        .a, .b => return path.len > 0 and path[0] == @tagName(atoms[0])[0] and matchesAtoms(rest, path[1..]),
+    }
+}
+
+fn checkSkipPattern(a: std.mem.Allocator, atoms: []const SkipAtom, pattern: []const u8, deep: bool) !usize {
+    const dirs = [_][]const u8{ "", "a/", "b/", "a/a/", "a/b/", "b/a/", "b/b/" };
+    const stems = [_][]const u8{ "a", "b", "aa", "ab", "ba", "bb", "aaa", "aab", "aba", "abb", "baa", "bab", "bba", "bbb" };
+    var checked: usize = 0;
+    for (dirs) |dir| {
+        for (stems) |stem| {
+            const path = try std.mem.concat(a, u8, &.{ dir, stem });
+            const file = try std.mem.concat(a, u8, &.{ "src/", path, ".sol" });
+            // A leading **/ may consume zero or more complete directories.
+            var expected = matchesAtoms(atoms, path);
+            if (deep) {
+                for (dir, 0..) |c, i| {
+                    if (c == '/') expected = expected or matchesAtoms(atoms, path[i + 1 ..]);
+                }
+            }
+            errdefer std.debug.print("pattern {s}, file {s}\n", .{ pattern, file });
+            try t.expectEqual(expected, try tevm.Foundry.skips(a, &.{pattern}, file));
+            checked += 1;
+        }
+    }
+    return checked;
+}
+
+test "Foundry skip globs agree with exhaustive path partitions" {
+    const alphabet = std.meta.tags(SkipAtom);
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var checked: usize = 0;
+    var atoms: [3]SkipAtom = undefined;
+    for (1..atoms.len + 1) |len| {
+        for (0..std.math.pow(usize, alphabet.len, len)) |word| {
+            var index = word;
+            var parts: [atoms.len][]const u8 = undefined;
+            for (atoms[0..len], parts[0..len]) |*atom, *part| {
+                atom.* = alphabet[index % alphabet.len];
+                part.* = @tagName(atom.*);
+                index /= alphabet.len;
+            }
+            for ([_]bool{ false, true }) |deep| {
+                _ = arena.reset(.retain_capacity);
+                const body = try std.mem.concat(a, u8, parts[0..len]);
+                const pattern = try std.mem.concat(a, u8, &.{ "src/", if (deep) "**/" else "", body, ".sol" });
+                checked += try checkSkipPattern(a, atoms[0..len], pattern, deep);
+            }
+        }
+    }
+    try t.expectEqual(50_568, checked); // (6 + 36 + 216) × 2 × 7 × 14
+}
+
+test "Foundry skip lists take the union of basename, absolute and relative matches" {
+    const rules = [_][]const u8{ "Mock", "*/vendor/**", "./**/*.t.sol" };
+    // Bit i records whether rules[i] should match. Include a directory named
+    // Mock and a directory ending in vendor to distinguish partial matches.
+    const files = [_]struct { []const u8, usize }{
+        .{ "myvendor/Mock/Vault.sol", 0b000 },
+        .{ "src/SomeMockVault.sol", 0b001 },
+        .{ "vendor/Vault.sol", 0b010 },
+        .{ "vendor/MockVault.sol", 0b011 },
+        .{ "Vault.t.sol", 0b100 },
+        .{ "test/MockVault.t.sol", 0b101 },
+        .{ "vendor/test/Vault.t.sol", 0b110 },
+        .{ "lib/vendor/MockVault.t.sol", 0b111 },
+    };
+    for (0..1 << rules.len) |mask| {
+        var selected: [rules.len][]const u8 = undefined;
+        var count: usize = 0;
+        for (rules, 0..) |rule, i| {
+            if (mask & (@as(usize, 1) << @intCast(i)) == 0) continue;
+            selected[count] = rule;
+            count += 1;
+        }
+        for (files) |case| {
+            errdefer std.debug.print("rules {b}, file {s}\n", .{ mask, case[0] });
+            try t.expectEqual(mask & case[1] != 0, try tevm.Foundry.skips(t.allocator, selected[0..count], case[0]));
+        }
+    }
+}
+
+test "Foundry skip globstar respects directory boundaries across a bitset word" {
+    const bits = @bitSizeOf(usize);
+    const padding: [bits]u8 = @splat('x');
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Put the **/ state immediately before, on and after a word boundary.
+    for ([_]usize{ bits - 1, bits, bits + 1 }) |position| {
+        const dir = try std.mem.concat(a, u8, &.{ "src/", padding[0 .. position - "src/".len - 1], "/" });
+        const rule = try std.mem.concat(a, u8, &.{ "./", dir, "**/{A,B[0-2]}.sol" });
+        for ([_]struct { []const u8, bool }{
+            .{ "A.sol", true },
+            .{ "B0.sol", true },
+            .{ "x/y/B2.sol", true },
+            .{ "x/y/B3.sol", false },
+            .{ "x/y/BA.sol", false },
+            .{ "x/y/A.sol.bak", false },
+        }) |case| {
+            const file = try std.mem.concat(a, u8, &.{ dir, case[0] });
+            errdefer std.debug.print("pattern {s}, file {s}\n", .{ rule, file });
+            try t.expectEqual(case[1], try tevm.Foundry.skips(a, &.{rule}, file));
+        }
+    }
+}
+
 test "Foundry project layout, typed TOML, version pins and override isolation" {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
